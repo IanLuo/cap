@@ -23,7 +23,7 @@ func seedClaim(t *testing.T, dbPath, session string, expires time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Put(state.KindClaim, state.CursorScope, "claim "+session, text); err != nil {
+	if _, err := m.Put(state.KindClaim, state.BoardScope, "claim "+session, text); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,7 +35,7 @@ func claimRowList(t *testing.T, dbPath string) []state.Row {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := m.Recent(state.CursorScope, 1000)
+	rows, err := m.Recent(state.BoardScope, 1000)
 	m.CloseDB()
 	if err != nil {
 		t.Fatal(err)

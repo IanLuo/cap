@@ -24,7 +24,7 @@ func (w *Watcher) Tick(ctx context.Context) (Report, error) {
 		return report, fmt.Errorf("read board: %w", err)
 	}
 
-	cursorRows, err := w.Store.Recent(state.CursorScope, cursorLimit)
+	cursorRows, err := w.Store.Recent(state.CursorScope, cursorWindow)
 	if err != nil {
 		return report, fmt.Errorf("read cap.cursor: %w", err)
 	}

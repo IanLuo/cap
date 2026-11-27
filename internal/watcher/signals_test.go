@@ -174,7 +174,7 @@ func TestN4BoundedState(t *testing.T) {
 	}
 	count := func() int {
 		total := 0
-		for _, scope := range []string{state.CursorScope, state.Scope("p")} {
+		for _, scope := range []string{state.CursorScope, state.BoardScope, state.Scope("p")} {
 			rows, err := s.Recent(scope, 1000)
 			if err != nil {
 				t.Fatalf("read %s: %v", scope, err)

@@ -792,7 +792,7 @@ func (e *engine) blockedOrphan(p agents.Pane) {
 	}
 	missing := a.Trigger
 	if !e.orphanAsked && !e.hasQuestion("", missing) {
-		if err := e.ask("", "", state.CursorScope, missing); err != nil {
+		if err := e.ask("", "", state.BoardScope, missing); err != nil {
 			e.err = err
 			e.traceAction(a, state.ActionFailed+": "+err.Error())
 			return
@@ -948,7 +948,7 @@ func (e *engine) finish(a state.Action, outcome string) {
 
 func actionScope(a state.Action) string {
 	if a.Project == "" {
-		return state.CursorScope
+		return state.BoardScope
 	}
 	return state.Scope(a.Project)
 }

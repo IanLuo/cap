@@ -263,7 +263,7 @@ func TestInterfaceCallsNoBoardAndWritesNoKnowledge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := m.Recent(state.CursorScope, 1000)
+	rows, err := m.Recent(state.BoardScope, 1000)
 	m.CloseDB()
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ JSON`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Put(&memstore.Memory{Kind: "knowledge", Scope: "cap:cap", Text: "cap.dispatch: echo {task}\ncap.agent: fake"}); err != nil {
+	if _, err := db.Put(&memstore.Memory{Kind: "knowledge", Scope: state.BoardScope, Text: "cap.dispatch: echo {task}\ncap.agent: fake"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

@@ -19,11 +19,14 @@ const (
 	// DefaultInterval is the watcher clock.
 	DefaultInterval = 30 * time.Second
 
-	// rowLimit and cursorLimit bound one memstore listing. A listing that is
-	// too short can hide the open record behind closed history, so both match
-	// fs's listing bound (1<<20), not a guess at today's volume.
-	rowLimit       = 1 << 20
-	cursorLimit    = 1 << 20
+	// rowLimit bounds one board-wide listing. A listing that is too short can
+	// hide the open record behind closed history, so it matches fs's listing
+	// bound (1<<20), not a guess at today's volume.
+	rowLimit = 1 << 20
+	// cursorWindow bounds the cursor listing. The cursor has its own scope, so
+	// the open row is newest; a small window keeps the read cheap and still
+	// tolerates a stray row above it.
+	cursorWindow   = 8
 	knowledgeLimit = 256
 )
 
@@ -103,9 +106,10 @@ func (d *Dispatcher) trace(event map[string]any) {
 
 // listRows returns one row listing per cap:<project> scope in view: every
 // project on the board, every project the previous cursor knew, and cap's own
-// board-wide scope so an orphan pane's question is visible.
+// board-wide bucket so an orphan pane's question is visible. The cursor is
+// not in the bucket; it is read on its own.
 func listRows(s state.Store, tasks []board.Task, cursor *state.Cursor) ([]state.Row, error) {
-	scopes := map[string]bool{state.CursorScope: true}
+	scopes := map[string]bool{state.BoardScope: true}
 	for _, t := range tasks {
 		scopes[state.Scope(t.Project)] = true
 	}

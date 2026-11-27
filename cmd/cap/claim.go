@@ -9,8 +9,9 @@ import (
 	"github.com/IanLuo/cap/internal/state"
 )
 
-// claimRows bounds the listing that finds the open claim. The claim is the
-// only kind in cap:cap besides the cursor; a thousand rows is history.
+// claimRows bounds the listing that finds the open claim. The claim shares
+// cap:cap with the board-wide action, question and knowledge rows; a thousand
+// rows is history.
 const claimRows = 1000
 
 // claimSession is the caller's identity: --session, else $CAP_SESSION. cap
@@ -43,7 +44,7 @@ func takeClaim(store *state.MemStore, session string, now time.Time) error {
 }
 
 func openClaim(store *state.MemStore) (*state.Claim, error) {
-	rows, err := store.Recent(state.CursorScope, claimRows)
+	rows, err := store.Recent(state.BoardScope, claimRows)
 	if err != nil {
 		return nil, fmt.Errorf("read cap.claim: %w", err)
 	}
@@ -62,7 +63,7 @@ func writeClaim(store *state.MemStore, cur *state.Claim, session, pane string, n
 	if err != nil {
 		return err
 	}
-	if _, err := store.Put(state.KindClaim, state.CursorScope, "claim "+session, text); err != nil {
+	if _, err := store.Put(state.KindClaim, state.BoardScope, "claim "+session, text); err != nil {
 		return fmt.Errorf("write cap.claim: %w", err)
 	}
 	return nil

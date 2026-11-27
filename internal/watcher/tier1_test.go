@@ -716,7 +716,7 @@ func TestAC18BlockedIsRecordedAndAnnounced(t *testing.T) {
 		h.panes = []agents.Pane{pane("p2", "claude", "blocked"), pane("p3", "pi", "blocked")}
 		tick(t, w, c, 30*time.Second)
 
-		if qs := questionsIn(t, s, state.CursorScope); len(qs) != 1 {
+		if qs := questionsIn(t, s, state.BoardScope); len(qs) != 1 {
 			t.Fatalf("questions = %+v, want one board-wide question", qs)
 		}
 		if len(h.notified) != 2 {
@@ -1124,7 +1124,7 @@ func seedClaim(t *testing.T, s state.Store, session, paneID string, expires time
 	if err != nil {
 		t.Fatalf("encode claim: %v", err)
 	}
-	if _, err := s.Put(state.KindClaim, state.CursorScope, "claim "+session, text); err != nil {
+	if _, err := s.Put(state.KindClaim, state.BoardScope, "claim "+session, text); err != nil {
 		t.Fatalf("seed claim: %v", err)
 	}
 }
@@ -1171,7 +1171,7 @@ func TestAC22TheTickInformsTheClaimHolder(t *testing.T) {
 		}
 
 		var informs []state.Action
-		for _, a := range actionsIn(t, s, state.CursorScope) {
+		for _, a := range actionsIn(t, s, state.BoardScope) {
 			if a.Class == ClassInform && a.Outcome != state.ActionAttempted {
 				informs = append(informs, a)
 			}
@@ -1295,7 +1295,7 @@ func TestAC22TheTickInformsTheClaimHolder(t *testing.T) {
 			t.Fatalf("notifications = %v; a failed prompt leaves the event unannounced", h.notified)
 		}
 		var informs []state.Action
-		for _, a := range actionsIn(t, s, state.CursorScope) {
+		for _, a := range actionsIn(t, s, state.BoardScope) {
 			if a.Class == ClassInform && a.Outcome != state.ActionAttempted {
 				informs = append(informs, a)
 			}

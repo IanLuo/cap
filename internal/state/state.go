@@ -26,9 +26,13 @@ const (
 	// start a worker; it is never a task row.
 	KnowledgeKind = "knowledge"
 
-	// CursorScope is the board-wide cursor's scope. Every other record is in
-	// cap:<project>; the cursor covers every project, so it belongs to cap.
-	CursorScope = "cap:cap"
+	// CursorScope is the cursor's own scope, separate from the board-wide
+	// bucket so one tick reads a handful of rows, not a scope that grows.
+	CursorScope = "cap:cursor"
+
+	// BoardScope is the board-wide bucket: the claim, orphan questions,
+	// tier-1 actions and dispatch knowledge. It covers every project.
+	BoardScope = "cap:cap"
 )
 
 // Scope is one project's cap state.

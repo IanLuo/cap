@@ -15,11 +15,6 @@ func ctx() context.Context { return context.Background() }
 
 func openCursorID(t *testing.T, s *state.MemStore) int64 {
 	t.Helper()
-	for _, r := range openRows(t, s, "cap") {
-		if r.Kind == state.KindCursor {
-			return r.ID
-		}
-	}
 	rows, err := s.Recent(state.CursorScope, 100)
 	if err != nil {
 		t.Fatalf("read cursor: %v", err)
@@ -312,14 +307,14 @@ func TestAC6CapWritesNothingInFS(t *testing.T) {
 		t.Fatalf("act: %v", err)
 	}
 
-	for _, scope := range []string{state.CursorScope, state.Scope("p")} {
+	for _, scope := range []string{state.CursorScope, state.BoardScope, state.Scope("p")} {
 		rows, err := s.Recent(scope, 1000)
 		if err != nil {
 			t.Fatalf("read %s: %v", scope, err)
 		}
 		for _, r := range rows {
 			switch r.Kind {
-			case state.KindAct, state.KindQuestion, state.KindCursor:
+			case state.KindAct, state.KindAction, state.KindQuestion, state.KindCursor:
 			default:
 				t.Fatalf("cap wrote foreign kind %q in %s", r.Kind, scope)
 			}
