@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/IanLuo/cap/internal/agents"
 	"github.com/IanLuo/cap/internal/board"
 	"github.com/IanLuo/cap/internal/state"
 )
 
-// Tick is the whole clock path: one board read, one harness read, a
-// comparison, tier-1 cleanup, the report, and at most one cursor write. It
-// never launches anything; Watcher has no launcher.
+// Tick is the whole clock path: one board read, a comparison with the previous
+// cursor, the report, and at most one cursor write. It takes no action and
+// launches nothing; Watcher has no launcher and no agent seam.
 func (w *Watcher) Tick(ctx context.Context) (Report, error) {
 	now := w.now()
 	report := Report{At: now}
@@ -77,48 +76,10 @@ func (w *Watcher) Tick(ctx context.Context) (Report, error) {
 		report.Recommendations = recs
 	}
 
-	// One harness read, tier 1 only. An unreadable harness skips tier 1 for
-	// this tick; it never stops the board read or the report.
-	var panes []agents.Pane
-	harnessOK := false
-	if w.Agents != nil {
-		panes, err = w.Agents.List(ctx)
-		if err != nil {
-			w.trace(map[string]any{
-				"kind": "tick", "at": now.UTC().Format(time.RFC3339Nano),
-				"harness": "error", "error": err.Error(),
-			})
-		} else {
-			harnessOK = true
-		}
-	}
-	// Tier 1 needs a previous pane snapshot to compare panes with. A cursor
-	// from a build that kept none is a baseline for panes, not a reason to
-	// skip the reap: that keys off the board change. No cursor at all is the
-	// first read: its one act is the baseline reap.
-	paneBaseline := old != nil && len(old.Panes) == 0 && len(panes) > 0
-	if harnessOK {
-		actions, refused, err := w.tier1(ctx, old, tasks, panes, rows, report.Changes, paneBaseline)
-		if err != nil {
-			return report, err
-		}
-		report.Actions = actions
-		report.Refused = refused
-	}
-
-	nextPanes := oldPanes(old)
-	if harnessOK {
-		nextPanes = paneSnapshot(panes)
-	}
-	panesChanged := harnessOK && (old == nil || !samePanes(old.Panes, nextPanes))
-
 	// The cursor is last: a failed knowledge read must leave the board looking
-	// changed, so the next tick retries the recommendation. A failed harness
-	// read stays unwritten for the same reason: the transition it would have
-	// acted on is replayed on the next readable tick, not consumed here.
-	harnessFailed := w.Agents != nil && !harnessOK
-	if (report.Changed || panesChanged) && !harnessFailed {
-		if err := w.writeCursor(cursorRows, next, nextPanes, now); err != nil {
+	// changed, so the next tick retries the recommendation.
+	if report.Changed {
+		if err := w.writeCursor(cursorRows, next, now); err != nil {
 			return report, err
 		}
 	}
@@ -131,16 +92,8 @@ func (w *Watcher) Tick(ctx context.Context) (Report, error) {
 		"confirmed":       len(report.Confirmed),
 		"pending":         len(report.Pending),
 		"recommendations": len(report.Recommendations),
-		"actions":         len(report.Actions),
 	})
 	return report, nil
-}
-
-func oldPanes(old *state.Cursor) []state.CursorPane {
-	if old == nil {
-		return nil
-	}
-	return old.Panes
 }
 
 func (w *Watcher) rewriteAct(old, updated state.Act) error {
@@ -157,7 +110,7 @@ func (w *Watcher) rewriteAct(old, updated state.Act) error {
 	return nil
 }
 
-func (w *Watcher) writeCursor(existing []state.Row, tasks []state.CursorTask, panes []state.CursorPane, at time.Time) error {
+func (w *Watcher) writeCursor(existing []state.Row, tasks []state.CursorTask, at time.Time) error {
 	for _, r := range existing {
 		if r.Kind == state.KindCursor && !r.Closed {
 			if err := w.Store.Close(r.ID); err != nil {
@@ -165,7 +118,7 @@ func (w *Watcher) writeCursor(existing []state.Row, tasks []state.CursorTask, pa
 			}
 		}
 	}
-	text, err := state.Encode(state.Cursor{At: at, Tasks: tasks, Panes: panes})
+	text, err := state.Encode(state.Cursor{At: at, Tasks: tasks})
 	if err != nil {
 		return err
 	}

@@ -1,13 +1,12 @@
 // Package watcher is cap's two forms and one boundary. Watcher.Tick reads the
-// board and the harness and takes tier-1 cleanup actions; it never dispatches.
-// Dispatcher.Act runs one named instruction. Work therefore starts only on an
-// instruction, by construction.
+// board, compares it with the previous cursor and reports; it takes no action
+// and never dispatches. Dispatcher.Act runs one named instruction. Work
+// therefore starts only on an instruction, by construction.
 package watcher
 
 import (
 	"time"
 
-	"github.com/IanLuo/cap/internal/agents"
 	"github.com/IanLuo/cap/internal/board"
 	"github.com/IanLuo/cap/internal/state"
 )
@@ -30,8 +29,8 @@ const (
 	knowledgeLimit = 256
 )
 
-// Trace is cap's own log: one JSON line per tick, per act and per tier-1
-// decision. It never gates a decision, and cap never reads it.
+// Trace is cap's own log: one JSON line per tick and per act. It never gates a
+// decision, and cap never reads it.
 type Trace interface {
 	Write(event map[string]any)
 }
@@ -41,17 +40,14 @@ type Launcher interface {
 	Launch(dir, command string) error
 }
 
-// Watcher is the clock path. It has no Launcher field: a tick cannot start
-// work. Its only side effects are the tier-1 actions, each gated and recorded
-// before it runs.
+// Watcher is the clock path. It has no Launcher field and no agent seam: a
+// tick can neither start work nor act on a pane. Its only write is the cursor.
 type Watcher struct {
-	Board  board.Reader
-	Reap   board.Reaper
-	Agents agents.Harness
-	Store  state.Store
-	Trace  Trace
-	Now    func() time.Time
-	Gate   time.Duration
+	Board board.Reader
+	Store state.Store
+	Trace Trace
+	Now   func() time.Time
+	Gate  time.Duration
 }
 
 // Dispatcher is the on-demand path: one task the user named, one command.

@@ -1,9 +1,9 @@
 // Command cap is the coordinator's watcher and advisor. `cap tick` reads the
-// board and the harness, takes tier-1 cleanup, and never launches. `cap act
-// <task>` runs one instruction. `cap watch` repeats the tick on the 30 s clock.
-// `cap status`, `start`, `stop` and `logs` are the operator interface around the
-// supervised watcher: they control cap's own launchd label and never launch a
-// task command.
+// board, reports what changed and ranks what is next; it takes no action. `cap
+// act <task>` runs one instruction. `cap watch` repeats the tick on the 30 s
+// clock. `cap status`, `start`, `stop` and `logs` are the operator interface
+// around the supervised watcher: they control cap's own launchd label and never
+// launch a task command.
 package main
 
 import (
@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/IanLuo/cap/internal/agents"
 	"github.com/IanLuo/cap/internal/board"
 	"github.com/IanLuo/cap/internal/launch"
 	"github.com/IanLuo/cap/internal/service"
@@ -437,16 +436,13 @@ func open() (*state.MemStore, *trace.Log, error) {
 	return store, trace.Open(tracePath()), nil
 }
 
-// newWatcher wires the clock path: one board read, one harness read, one reap
-// call. It has no launcher, so a tick cannot start work.
+// newWatcher wires the clock path: one board read and the report. It has no
+// launcher and no agent seam, so a tick can take no action.
 func newWatcher(store *state.MemStore, log *trace.Log) *watcher.Watcher {
-	fs := board.Client{Bin: fsBin()}
 	return &watcher.Watcher{
-		Board:  fs,
-		Reap:   fs,
-		Agents: agents.Herdr{Bin: herdrBin()},
-		Store:  store,
-		Trace:  log,
+		Board: board.Client{Bin: fsBin()},
+		Store: store,
+		Trace: log,
 	}
 }
 
@@ -455,13 +451,6 @@ func fsBin() string {
 		return v
 	}
 	return "fs"
-}
-
-func herdrBin() string {
-	if v := os.Getenv("CAP_HERDR_BIN"); v != "" {
-		return v
-	}
-	return "herdr"
 }
 
 func tracePath() string {
@@ -478,7 +467,7 @@ func tracePath() string {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: cap <command> [--json]
 
-  cap tick            one board and harness read: report, clean up, rank next
+  cap tick            one board read: report what changed, rank what is next
   cap watch           repeat the tick every 30 s (supervised by launchd)
   cap act <task>      run one instruction for a named task (needs the claim)
   cap claim           take or renew the claim on cap's write verbs
@@ -491,7 +480,7 @@ func usage(w io.Writer) {
 
   --json              one JSON object per call, one per tick for watch
   --session S         the caller's identity (default $CAP_SESSION)
-  --pane P            the caller's pane id; the tick reports its actions here
+  --pane P            the caller's pane id; the claim records it as the holder's address
   --project P         the project whose rows remember writes and recall reads
   --kind K            cap.session, cap.note, cap.decision, cap.judgment,
                       cap.rule, cap.todo or cap.question (.agents/specs/usage.md)
@@ -503,13 +492,12 @@ A working-history row ends with its aliases: 'aliases: a, b, c'. The store
 refuses a row with no alias, no project, empty text, or an undeclared kind,
 because that is the row recall cannot find.
 
-The board comes from "fs status" only, and the agent view from "herdr pane
-list". cap writes nothing in fs and never claims there; its tier-1 cleanup
-calls fs reap and herdr, and never starts work. One session holds the cap
-claim; act, start and stop refuse any other session. State is in memstore
-scopes cap:<project>; the trace is a file at $CAP_TRACE (default
+The board comes from "fs status" only. cap writes nothing in fs and never
+claims there, and a tick takes no action: it reports and ranks. One session
+holds the cap claim; act, start and stop refuse any other session. State is in
+memstore scopes cap:<project>; the trace is a file at $CAP_TRACE (default
 ~/.cap/trace.log). The store is $MEMSTORE_DB, else ~/.memstore/memory.db. Set
-$CAP_FS_BIN to name the fs binary and $CAP_HERDR_BIN to name the herdr binary.
+$CAP_FS_BIN to name the fs binary.
 The service is $CAP_SERVICE_LABEL (default home-manager.cap); $CAP_LAUNCHCTL
 names launchctl.
 `)
