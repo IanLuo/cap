@@ -1129,7 +1129,10 @@ func seedClaim(t *testing.T, s state.Store, session, paneID string, expires time
 	}
 }
 
-func TestAC22TheTickInformsTheClaimHolder(t *testing.T) {
+// AC22: the tick sends no prompt with news. A closed round, a blocked agent and
+// a blocked verdict are records and notifications only; no pane — dispatcher,
+// claim holder or otherwise — is prompted.
+func TestAC22TheTickSendsNoNewsPrompt(t *testing.T) {
 	// finished builds a watcher whose one dev task just left the board: one
 	// event, and the reap that ends its round.
 	finished := func(t *testing.T) (*fakeHarness, state.Store, *Watcher, *clock) {
@@ -1146,162 +1149,91 @@ func TestAC22TheTickInformsTheClaimHolder(t *testing.T) {
 		return h, s, w, c
 	}
 
-	t.Run("one prompt naming the finished round by goal", func(t *testing.T) {
+	t.Run("a finished round is notified, never prompted", func(t *testing.T) {
 		h, s, w, c := finished(t)
 		seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
 
-		r := tick(t, w, c, 30*time.Second)
+		tick(t, w, c, 30*time.Second)
 
-		if len(h.prompts) != 1 {
-			t.Fatalf("prompts = %v, want one to the claim holder", h.prompts)
+		if len(h.prompts) != 0 {
+			t.Fatalf("prompts = %v; the tick sends no news prompt", h.prompts)
 		}
-		if !strings.HasPrefix(h.prompts[0], "p9: ") {
-			t.Fatalf("prompt went to %q, want pane p9", h.prompts[0])
-		}
-		for _, want := range []string{"finished", "cap", `"fix the AC14 hole"`, "review passed"} {
-			if !strings.Contains(h.prompts[0], want) {
-				t.Fatalf("prompt = %q, want it to name %q", h.prompts[0], want)
-			}
-		}
-		if strings.Contains(h.prompts[0], "t-1") {
-			t.Fatalf("prompt = %q; tasks are named by goal, never by id", h.prompts[0])
-		}
-		if len(h.notified) != 0 {
-			t.Fatalf("notifications = %v; the holder was informed, so the toast stands down", h.notified)
-		}
-
-		var informs []state.Action
-		for _, a := range actionsIn(t, s, state.BoardScope) {
-			if a.Class == ClassInform && a.Outcome != state.ActionAttempted {
-				informs = append(informs, a)
-			}
-		}
-		if len(informs) != 1 || informs[0].Outcome != state.ActionDone || informs[0].Pane != "p9" {
-			t.Fatalf("inform rows = %+v, want one done row naming pane p9", informs)
-		}
-		if len(r.Actions) < 2 {
-			t.Fatalf("report actions = %+v, want the reap and the inform", r.Actions)
+		if len(h.notified) != 1 {
+			t.Fatalf("notifications = %v, want one round-close line", h.notified)
 		}
 	})
 
-	t.Run("a blocked agent is named with its pane", func(t *testing.T) {
+	t.Run("a blocked agent is notified, never prompted", func(t *testing.T) {
 		task := claimedTask("t-1", "cap", "p1", 1, true)
 		task.Goal = "fix the AC14 hole"
+		task.Process.CallerPane = "p2"
 		b := &fakeBoard{tasks: []board.Task{task}}
 		s, _ := newStorePath(t)
 		c := newClock("2026-11-15T10:00:00Z")
-		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p9", "claude", "idle")}}
+		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p2", "claude", "idle"), pane("p9", "claude", "idle")}}
 		w := tierWatcher(b, s, h, &fakeReaper{}, c)
 		seedCursor(t, s, c.at, b.tasks, h.panes)
 		seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
 
-		h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p9", "claude", "idle")}
+		h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p2", "claude", "idle"), pane("p9", "claude", "idle")}
 		tick(t, w, c, 30*time.Second)
 
-		if len(h.prompts) != 1 || !strings.Contains(h.prompts[0], "blocked cap:") || !strings.Contains(h.prompts[0], "p1") {
-			t.Fatalf("prompts = %v, want one blocked line naming the blocker's pane", h.prompts)
-		}
-		if len(h.notified) != 0 {
-			t.Fatalf("notifications = %v; the holder was informed, so the toast stands down", h.notified)
-		}
-	})
-
-	t.Run("no claim", func(t *testing.T) {
-		h, _, w, c := finished(t)
-		tick(t, w, c, 30*time.Second)
 		if len(h.prompts) != 0 {
-			t.Fatalf("prompts = %v; no claim means no address", h.prompts)
+			t.Fatalf("prompts = %v; neither the dispatcher nor the holder is prompted", h.prompts)
 		}
 		if len(h.notified) != 1 {
-			t.Fatalf("notifications = %v; with no holder the toast is the fallback", h.notified)
+			t.Fatalf("notifications = %v, want one blocked line", h.notified)
 		}
 	})
 
-	t.Run("a lapsed claim still receives", func(t *testing.T) {
-		h, s, w, c := finished(t)
-		seedClaim(t, s, "s-coord", "p9", c.at.Add(-time.Minute))
-		tick(t, w, c, 30*time.Second)
-		if len(h.prompts) != 1 {
-			t.Fatalf("prompts = %v; the lease gates the verbs, not the address", h.prompts)
-		}
-		if len(h.notified) != 0 {
-			t.Fatalf("notifications = %v; the holder was informed", h.notified)
-		}
-	})
-
-	t.Run("claim without a pane", func(t *testing.T) {
-		h, s, w, c := finished(t)
-		seedClaim(t, s, "s-coord", "", c.at.Add(state.ClaimLease))
-		tick(t, w, c, 30*time.Second)
-		if len(h.prompts) != 0 {
-			t.Fatalf("prompts = %v; a claim with no pane has no address", h.prompts)
-		}
-	})
-
-	t.Run("the pane is not listed", func(t *testing.T) {
-		h, s, w, c := finished(t)
-		seedClaim(t, s, "s-coord", "p-gone", c.at.Add(state.ClaimLease))
-		tick(t, w, c, 30*time.Second)
-		if len(h.prompts) != 0 {
-			t.Fatalf("prompts = %v; an unlisted pane is not an address", h.prompts)
-		}
-	})
-
-	t.Run("the holder is blocked", func(t *testing.T) {
-		task := claimedTask("t-1", "cap", "p1", 1, true)
-		b := &fakeBoard{tasks: []board.Task{task}}
+	t.Run("two dispatchers are never prompted", func(t *testing.T) {
+		one := claimedTask("t-1", "cap", "p1", 1, true)
+		one.Goal = "first goal"
+		one.Process.CallerPane = "p2"
+		two := claimedTask("t-2", "cap", "p3", 1, true)
+		two.Goal = "second goal"
+		two.Process.CallerPane = "p4"
+		b := &fakeBoard{tasks: []board.Task{one, two}}
 		s, _ := newStorePath(t)
 		c := newClock("2026-11-15T10:00:00Z")
-		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "working"), pane("p9", "claude", "blocked")}}
+		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p2", "claude", "idle"), pane("p3", "claude", "idle"), pane("p4", "claude", "idle")}}
+		w := tierWatcher(b, s, h, &fakeReaper{}, c)
+		seedCursor(t, s, c.at, b.tasks, h.panes)
+
+		h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p2", "claude", "idle"), pane("p3", "claude", "blocked"), pane("p4", "claude", "idle")}
+		tick(t, w, c, 30*time.Second)
+
+		if len(h.prompts) != 0 {
+			t.Fatalf("prompts = %v; a dispatcher gets no news prompt", h.prompts)
+		}
+		if len(h.notified) != 2 {
+			t.Fatalf("notifications = %v, want one per blocked agent", h.notified)
+		}
+	})
+
+	t.Run("a blocked verdict is traced, never prompted", func(t *testing.T) {
+		dev := claimedTask("t-1", "cap", "p1", 1, true)
+		dev.Goal = "logging standard"
+		review := claimedTask("t-2", "cap", "p3", 1, true)
+		review.Kind = "review"
+		review.Goal = "review the logging change"
+		review.Process.CallerPane = "p1"
+		b := &fakeBoard{tasks: []board.Task{dev, review}}
+		s, _ := newStorePath(t)
+		c := newClock("2026-11-15T10:00:00Z")
+		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p3", "claude", "idle"), pane("p9", "claude", "idle")}}
 		w := tierWatcher(b, s, h, &fakeReaper{}, c)
 		seedCursor(t, s, c.at, b.tasks, h.panes)
 		seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
 
-		b.tasks = nil
+		verdict := review
+		at := c.at.Add(5 * time.Second)
+		verdict.Agent = board.Observed{State: "blocked", Reported: "blocked", Role: "review", At: &at}
+		b.tasks = []board.Task{dev, verdict}
 		tick(t, w, c, 30*time.Second)
 
 		if len(h.prompts) != 0 {
-			t.Fatalf("prompts = %v; a blocked pane is never prompted", h.prompts)
-		}
-	})
-
-	t.Run("a tick with no event", func(t *testing.T) {
-		task := claimedTask("t-1", "cap", "p1", 1, true)
-		b := &fakeBoard{tasks: []board.Task{task}}
-		s, _ := newStorePath(t)
-		c := newClock("2026-11-15T10:00:00Z")
-		h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "working"), pane("p9", "claude", "idle")}}
-		w := tierWatcher(b, s, h, &fakeReaper{}, c)
-		seedCursor(t, s, c.at, b.tasks, h.panes)
-		seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
-
-		tick(t, w, c, 30*time.Second)
-		if len(h.prompts) != 0 {
-			t.Fatalf("prompts = %v; a tick that saw no event has nothing to report", h.prompts)
-		}
-	})
-
-	t.Run("a failed prompt is traced and not retried", func(t *testing.T) {
-		h, s, w, c := finished(t)
-		h.promptErr = errors.New("pane gone")
-		seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
-
-		tick(t, w, c, 30*time.Second)
-
-		if len(h.prompts) != 1 {
-			t.Fatalf("prompts = %v; a failed prompt is not retried in the tick", h.prompts)
-		}
-		if len(h.notified) != 1 {
-			t.Fatalf("notifications = %v; a failed prompt leaves the event unannounced", h.notified)
-		}
-		var informs []state.Action
-		for _, a := range actionsIn(t, s, state.BoardScope) {
-			if a.Class == ClassInform && a.Outcome != state.ActionAttempted {
-				informs = append(informs, a)
-			}
-		}
-		if len(informs) != 1 || !strings.HasPrefix(informs[0].Outcome, state.ActionFailed) {
-			t.Fatalf("inform rows = %+v, want one failed row", informs)
+			t.Fatalf("prompts = %v; a blocked verdict prompts no pane", h.prompts)
 		}
 	})
 }
@@ -1328,8 +1260,8 @@ func roundsIn(t *testing.T, s state.Store, scope string) []state.Round {
 }
 
 // wantPathLine returns the trace's single closed-round announcement line for a
-// path — caller, holder, toast or recorded — and checks it names what AC20 and
-// D3 require, plus the path and why.
+// path — toast or recorded — and checks it names what AC20 and D3 require, plus
+// the path and why.
 func wantPathLine(t *testing.T, tr *captureTrace, path string) map[string]any {
 	t.Helper()
 	var got []map[string]any
@@ -1370,7 +1302,7 @@ func doneDev(t board.Task) board.Task {
 
 // callerRound builds a watcher where dev task t-1 has just closed and the pane
 // fs named as its caller is p2, owned by t-9, a second fs-launched task still
-// on the board. p2 answers one prompt per tick.
+// on the board. The caller pane is recorded on the board, and never prompted.
 func callerRound(t *testing.T, caller string) (*Watcher, *fakeHarness, state.Store, *clock, *captureTrace) {
 	t.Helper()
 	open := claimedTask("t-1", "cap", "p1", 1, false)
@@ -1462,97 +1394,49 @@ func TestD3TheReviewAddsNoSecondRow(t *testing.T) {
 	}
 }
 
-// D3, addressed: the dispatcher named by fs's caller_pane is prompted, and the
-// human toast stands down because the news already reached the right party.
-func TestD3TheDispatcherIsTold(t *testing.T) {
+// D3: the round is on record and the human is notified. The dispatcher fs named
+// as its caller is never prompted.
+func TestD3TheDispatcherIsNotPrompted(t *testing.T) {
 	w, h, s, c, tr := callerRound(t, "p2")
 
 	tick(t, w, c, 30*time.Second)
 
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p2: ") {
-		t.Fatalf("prompts = %v, want one to the dispatcher's pane p2", h.prompts)
+	if len(h.prompts) != 0 {
+		t.Fatalf("prompts = %v; the tick sends no news prompt", h.prompts)
 	}
-	for _, want := range []string{"round closed", `"reach the dispatcher"`, "review passed", "abc1234"} {
-		if !strings.Contains(h.prompts[0], want) {
-			t.Fatalf("prompt = %q, want it to name %q", h.prompts[0], want)
-		}
+	if len(h.notified) != 1 || !strings.Contains(h.notified[0], "cap: round closed") {
+		t.Fatalf("notifications = %v, want one round-close line", h.notified)
 	}
-	if strings.Contains(h.prompts[0], "t-1") {
-		t.Fatalf("prompt = %q; tasks are named by goal, never by id", h.prompts[0])
-	}
-	if len(h.notified) != 0 {
-		t.Fatalf("notifications = %v; the dispatcher was told, so the toast stands down", h.notified)
-	}
-	line := wantPathLine(t, tr, "caller")
-	if line["result"] != state.ActionDone || line["pane"] != "p2" {
-		t.Fatalf("announcement line = %v, want done on pane p2", line)
+	line := wantPathLine(t, tr, "toast")
+	if line["result"] != state.ActionDone {
+		t.Fatalf("announcement line = %v, want done", line)
 	}
 
 	tick(t, w, c, 30*time.Second)
-	if len(h.prompts) != 1 {
-		t.Fatalf("prompts = %v; a closed round is announced once", h.prompts)
+	if len(h.notified) != 1 {
+		t.Fatalf("notifications = %v; a closed round is announced once", h.notified)
 	}
 	if n := len(roundsIn(t, s, state.Scope("cap"))); n != 1 {
 		t.Fatalf("cap.round rows = %d, want one", n)
 	}
 }
 
-// D3: with no caller pane the announcement falls back to the human toast
-// exactly as AC21 does today, and the trace says which path it took and why.
-func TestD3NoCallerFallsBackToTheToast(t *testing.T) {
+// D3: with no caller pane the human toast is the announcement, and the trace
+// says which path it took and why.
+func TestD3TheToastIsTheAnnouncement(t *testing.T) {
 	w, h, _, c, tr := callerRound(t, "")
 
 	tick(t, w, c, 30*time.Second)
 
 	if len(h.prompts) != 0 {
-		t.Fatalf("prompts = %v; fs named no caller pane", h.prompts)
+		t.Fatalf("prompts = %v", h.prompts)
 	}
 	if len(h.notified) != 1 || !strings.Contains(h.notified[0], "cap: round closed") {
-		t.Fatalf("notifications = %v, want the AC21 toast as the fallback", h.notified)
+		t.Fatalf("notifications = %v, want the round-close line", h.notified)
 	}
 	line := wantPathLine(t, tr, "toast")
-	if !strings.Contains(line["why"].(string), "no caller pane") {
-		t.Fatalf("announcement line = %v, want the fallback reason", line)
-	}
-}
-
-// D3, the self-address guard: a caller pane equal to the launched pane is the
-// same agent talking to itself, so cap falls back to the toast.
-func TestD3TheCallerIsNotTheLaunchedPane(t *testing.T) {
-	w, h, _, c, tr := callerRound(t, "p1")
-
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 0 {
-		t.Fatalf("prompts = %v; the caller pane is the launched pane", h.prompts)
-	}
-	if len(h.notified) != 1 {
-		t.Fatalf("notifications = %v, want the toast fallback", h.notified)
-	}
-	line := wantPathLine(t, tr, "toast")
-	if !strings.Contains(line["why"].(string), "launched pane") {
-		t.Fatalf("announcement line = %v, want the self-address reason", line)
-	}
-}
-
-// D2 exception, AC22: a caller pane no launch row owns is still the task's
-// dispatcher. fs recorded it from the pane's own environment at dispatch, so the
-// news may address it; cap only never closes or claims that pane.
-func TestD3TheCallerPaneNeedNotBeOwned(t *testing.T) {
-	w, h, _, c, tr := callerRound(t, "p3")
-	h.panes = append(h.panes, pane("p3", "claude", "idle"))
-
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p3: ") {
-		t.Fatalf("prompts = %v; the caller pane is the dispatcher, owned or not", h.prompts)
-	}
-	if len(h.notified) != 0 {
-		t.Fatalf("notifications = %v; the dispatcher was told", h.notified)
-	}
-	line := wantPathLine(t, tr, "caller")
-	if line["result"] != state.ActionDone || line["pane"] != "p3" {
-		t.Fatalf("announcement line = %v, want done on pane p3", line)
+	if !strings.Contains(line["why"].(string), "notification") {
+		t.Fatalf("announcement line = %v, want the notification reason", line)
 	}
 }
 
@@ -1602,193 +1486,5 @@ func TestD3ARecordedRoundIsNotAnnouncedAgain(t *testing.T) {
 	line := wantPathLine(t, tr, "recorded")
 	if line["result"] != state.ActionDone {
 		t.Fatalf("announcement line = %v, want done", line)
-	}
-}
-
-// D3, one voice: when the caller is also the claim holder, the tick prompts
-// that pane once — with the round announcement, which names the commit — and
-// the inform adds no second line for the same round.
-func TestD3TheCallerWhoIsTheHolderIsToldOnce(t *testing.T) {
-	w, h, s, c, tr := callerRound(t, "p2")
-	seedClaim(t, s, "s-coord", "p2", c.at.Add(state.ClaimLease))
-
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 {
-		t.Fatalf("prompts = %v, want one announcement prompt", h.prompts)
-	}
-	if !strings.Contains(h.prompts[0], "round closed") || !strings.Contains(h.prompts[0], "abc1234") {
-		t.Fatalf("prompt = %q, want the round announcement with its commit", h.prompts[0])
-	}
-	if strings.Contains(h.prompts[0], "finished") {
-		t.Fatalf("prompt = %q; the announcement already carried the round", h.prompts[0])
-	}
-	if len(h.notified) != 0 {
-		t.Fatalf("notifications = %v; the holder was told", h.notified)
-	}
-	line := wantPathLine(t, tr, "caller")
-	if line["result"] != state.ActionDone || line["pane"] != "p2" {
-		t.Fatalf("announcement line = %v, want done naming the caller's pane", line)
-	}
-}
-
-// D3: a failed caller prompt is attempted once, traced failed, and leaves the
-// human toast as the fallback. A live prompt is never retried in the tick.
-func TestD3AFailedCallerPromptFallsBackToTheToast(t *testing.T) {
-	w, h, _, c, tr := callerRound(t, "p2")
-	h.promptErr = errors.New("pane gone")
-
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 {
-		t.Fatalf("prompts = %v; a failed prompt is not retried in the tick", h.prompts)
-	}
-	if len(h.notified) != 1 || !strings.Contains(h.notified[0], "cap: round closed") {
-		t.Fatalf("notifications = %v, want the toast fallback", h.notified)
-	}
-	line := wantPathLine(t, tr, "caller")
-	if !strings.HasPrefix(line["result"].(string), state.ActionFailed) {
-		t.Fatalf("announcement line = %v, want a failed result", line)
-	}
-}
-
-// AC22: a blocked agent's news goes to the pane fs recorded as its task's
-// caller, with no claim at all. The dispatcher is the address; the claim is
-// only the fallback.
-func TestAC22TheDispatcherIsToldWithNoClaim(t *testing.T) {
-	task := claimedTask("t-1", "cap", "p1", 1, true)
-	task.Goal = "reach the dispatcher"
-	task.Process.CallerPane = "p2"
-	b := &fakeBoard{tasks: []board.Task{task}}
-	s, _ := newStorePath(t)
-	c := newClock("2026-11-15T10:00:00Z")
-	h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p2", "claude", "idle")}}
-	w := tierWatcher(b, s, h, &fakeReaper{}, c)
-	seedCursor(t, s, c.at, b.tasks, h.panes)
-
-	h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p2", "claude", "idle")}
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p2: ") {
-		t.Fatalf("prompts = %v, want one to the dispatcher's pane p2", h.prompts)
-	}
-	if !strings.Contains(h.prompts[0], `"reach the dispatcher"`) {
-		t.Fatalf("prompt = %q, want the task named by goal", h.prompts[0])
-	}
-	if len(h.notified) != 0 {
-		t.Fatalf("notifications = %v; the dispatcher was told", h.notified)
-	}
-}
-
-// AC22: two tasks with two dispatchers send two prompts, each carrying only its
-// own task's lines.
-func TestAC22TwoDispatchersGetTwoPrompts(t *testing.T) {
-	one := claimedTask("t-1", "cap", "p1", 1, true)
-	one.Goal = "first goal"
-	one.Process.CallerPane = "p2"
-	two := claimedTask("t-2", "cap", "p3", 1, true)
-	two.Goal = "second goal"
-	two.Process.CallerPane = "p4"
-	b := &fakeBoard{tasks: []board.Task{one, two}}
-	s, _ := newStorePath(t)
-	c := newClock("2026-11-15T10:00:00Z")
-	h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p2", "claude", "idle"), pane("p3", "claude", "idle"), pane("p4", "claude", "idle")}}
-	w := tierWatcher(b, s, h, &fakeReaper{}, c)
-	seedCursor(t, s, c.at, b.tasks, h.panes)
-
-	h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p2", "claude", "idle"), pane("p3", "claude", "blocked"), pane("p4", "claude", "idle")}
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 2 {
-		t.Fatalf("prompts = %v, want one per dispatcher", h.prompts)
-	}
-	byPane := map[string]string{}
-	for _, p := range h.prompts {
-		id, text, ok := strings.Cut(p, ": ")
-		if !ok {
-			t.Fatalf("prompt = %q, want a pane prefix", p)
-		}
-		byPane[id] = text
-	}
-	if !strings.Contains(byPane["p2"], "first goal") || strings.Contains(byPane["p2"], "second goal") {
-		t.Fatalf("pane p2 got %q, want only its own event", byPane["p2"])
-	}
-	if !strings.Contains(byPane["p4"], "second goal") || strings.Contains(byPane["p4"], "first goal") {
-		t.Fatalf("pane p4 got %q, want only its own event", byPane["p4"])
-	}
-}
-
-// AC22: a dispatcher the harness cannot take a prompt in — unlisted here — is
-// replaced by the claim's pane.
-func TestAC22AnUnusableDispatcherFallsBackToTheClaim(t *testing.T) {
-	task := claimedTask("t-1", "cap", "p1", 1, true)
-	task.Goal = "reach the dispatcher"
-	task.Process.CallerPane = "p8"
-	b := &fakeBoard{tasks: []board.Task{task}}
-	s, _ := newStorePath(t)
-	c := newClock("2026-11-15T10:00:00Z")
-	h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p9", "claude", "idle")}}
-	w := tierWatcher(b, s, h, &fakeReaper{}, c)
-	seedCursor(t, s, c.at, b.tasks, h.panes)
-	seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
-
-	h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p9", "claude", "idle")}
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p9: ") {
-		t.Fatalf("prompts = %v, want the claim's pane p9 as the fallback", h.prompts)
-	}
-}
-
-// AC22: a caller pane equal to the launched pane is the same agent talking to
-// itself, so the claim's pane is the address.
-func TestAC22TheCallerIsNotTheLaunchedPane(t *testing.T) {
-	task := claimedTask("t-1", "cap", "p1", 1, true)
-	task.Goal = "reach the dispatcher"
-	task.Process.CallerPane = "p1"
-	b := &fakeBoard{tasks: []board.Task{task}}
-	s, _ := newStorePath(t)
-	c := newClock("2026-11-15T10:00:00Z")
-	h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p9", "claude", "idle")}}
-	w := tierWatcher(b, s, h, &fakeReaper{}, c)
-	seedCursor(t, s, c.at, b.tasks, h.panes)
-	seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
-
-	h.panes = []agents.Pane{pane("p1", "claude", "blocked"), pane("p9", "claude", "idle")}
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p9: ") {
-		t.Fatalf("prompts = %v, want the claim's pane p9", h.prompts)
-	}
-}
-
-// AC22: a blocked reviewer verdict goes to the pane that dispatched the review
-// — its dev worker — not to the claim holder.
-func TestAC22ABlockedVerdictGoesToTheReviewsDispatcher(t *testing.T) {
-	dev := claimedTask("t-1", "cap", "p1", 1, true)
-	dev.Goal = "logging standard"
-	review := claimedTask("t-2", "cap", "p3", 1, true)
-	review.Kind = "review"
-	review.Goal = "review the logging change"
-	review.Process.CallerPane = "p1"
-	b := &fakeBoard{tasks: []board.Task{dev, review}}
-	s, _ := newStorePath(t)
-	c := newClock("2026-11-15T10:00:00Z")
-	h := &fakeHarness{panes: []agents.Pane{pane("p1", "claude", "idle"), pane("p3", "claude", "idle"), pane("p9", "claude", "idle")}}
-	w := tierWatcher(b, s, h, &fakeReaper{}, c)
-	seedCursor(t, s, c.at, b.tasks, h.panes)
-	seedClaim(t, s, "s-coord", "p9", c.at.Add(state.ClaimLease))
-
-	verdict := review
-	at := c.at.Add(5 * time.Second)
-	verdict.Agent = board.Observed{State: "blocked", Reported: "blocked", Role: "review", At: &at}
-	b.tasks = []board.Task{dev, verdict}
-	tick(t, w, c, 30*time.Second)
-
-	if len(h.prompts) != 1 || !strings.HasPrefix(h.prompts[0], "p1: ") {
-		t.Fatalf("prompts = %v, want the review's dispatcher p1", h.prompts)
-	}
-	if !strings.Contains(h.prompts[0], "review blocked cap:") || !strings.Contains(h.prompts[0], `"review the logging change"`) {
-		t.Fatalf("prompt = %q, want the blocked verdict named by goal", h.prompts[0])
 	}
 }
