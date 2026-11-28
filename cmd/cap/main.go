@@ -34,14 +34,18 @@ func main() {
 type options struct {
 	json    bool
 	tail    int
+	k       int
 	confirm bool
 	session string
 	pane    string
+	project string
+	kind    string
+	title   string
 	args    []string
 }
 
 func parseOpts(args []string) (options, error) {
-	o := options{tail: 50}
+	o := options{tail: 50, k: 5}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -87,6 +91,46 @@ func parseOpts(args []string) (options, error) {
 				return o, err
 			}
 			o.tail = n
+		case a == "--k":
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--k needs a number")
+			}
+			i++
+			n, err := parseCount(args[i])
+			if err != nil {
+				return o, err
+			}
+			o.k = n
+		case strings.HasPrefix(a, "--k="):
+			n, err := parseCount(strings.TrimPrefix(a, "--k="))
+			if err != nil {
+				return o, err
+			}
+			o.k = n
+		case a == "--project":
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--project needs a name")
+			}
+			i++
+			o.project = args[i]
+		case strings.HasPrefix(a, "--project="):
+			o.project = strings.TrimPrefix(a, "--project=")
+		case a == "--kind":
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--kind needs a name")
+			}
+			i++
+			o.kind = args[i]
+		case strings.HasPrefix(a, "--kind="):
+			o.kind = strings.TrimPrefix(a, "--kind=")
+		case a == "--title":
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--title needs text")
+			}
+			i++
+			o.title = args[i]
+		case strings.HasPrefix(a, "--title="):
+			o.title = strings.TrimPrefix(a, "--title=")
 		case strings.HasPrefix(a, "-"):
 			return o, fmt.Errorf("unknown option %q", a)
 		default:
@@ -100,6 +144,14 @@ func parseTail(v string) (int, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
 		return 0, fmt.Errorf("--tail wants a positive number, got %q", v)
+	}
+	return n, nil
+}
+
+func parseCount(v string) (int, error) {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("--k wants a positive number, got %q", v)
 	}
 	return n, nil
 }
@@ -141,6 +193,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return claimCmd(opts, stdout, stderr)
+	case "remember":
+		return rememberCmd(opts, stdout, stderr)
+	case "recall":
+		return recallCmd(opts, stdout, stderr)
 	case "status":
 		if len(opts.args) != 0 {
 			usage(stderr)
@@ -426,6 +482,8 @@ func usage(w io.Writer) {
   cap watch           repeat the tick every 30 s (supervised by launchd)
   cap act <task>      run one instruction for a named task (needs the claim)
   cap claim           take or renew the claim on cap's write verbs
+  cap remember        write one working-history row (needs --project and --kind)
+  cap recall          read a project's rows back by word (needs --project)
   cap status          watcher state: running, pid, last tick, last error, claim
   cap start           start the watcher's launchd agent (needs the claim)
   cap stop            stop the watcher's launchd agent (needs the claim)
@@ -434,7 +492,16 @@ func usage(w io.Writer) {
   --json              one JSON object per call, one per tick for watch
   --session S         the caller's identity (default $CAP_SESSION)
   --pane P            the caller's pane id; the tick reports its actions here
+  --project P         the project whose rows remember writes and recall reads
+  --kind K            cap.session, cap.note, cap.decision, cap.judgment,
+                      cap.rule, cap.todo or cap.question (.agents/specs/usage.md)
+  --title T           the row's title; the first sentence is the default
+  --k N               how many rows recall returns (default 5)
   --confirm           take an unclaimed or stale cap; the user must agree first
+
+A working-history row ends with its aliases: 'aliases: a, b, c'. The store
+refuses a row with no alias, no project, empty text, or an undeclared kind,
+because that is the row recall cannot find.
 
 The board comes from "fs status" only, and the agent view from "herdr pane
 list". cap writes nothing in fs and never claims there; its tier-1 cleanup

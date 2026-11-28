@@ -1,4 +1,4 @@
-<!-- specs:locked:80906f4 2026-11-28 type=spec -->
+<!-- specs:locked:ee4e4fa 2026-11-28 type=spec -->
 
 ## Link contract
 - **upstream** (this doc relies on): spec.md
@@ -26,6 +26,7 @@ Type: spec · Owner: cap · Area: how a session records and recalls its working 
 - Out, for now: semantic or embedding recall. memstore has the library path; the CLI never wires it. The trigger to revisit is under Assumptions.
 - Out: multi-user or remote sync. One local SQLite file, one reader, no server.
 - In: seven kinds, written by the session, each with aliases.
+- In: the write and the read are cap's own commands, which refuse a row that breaks these rules — a habit alone validates nothing.
 - In: recall by scope plus words, from the rows themselves.
 - In: supersede on change, and one digest per round.
 - Flow, the one path:

@@ -61,8 +61,8 @@ nix build .
 
 ## Working history
 
-- At a round boundary — a commit, a locked doc, or a decision the user made — write 1–8 rows to `cap:<project>`, kind from `.agents/specs/usage.md`, text ending `aliases: a, b, c`. Search the scope before answering about the past.
-- Supersede, never edit; `memstore close <old> <new>`. The tick writes none of these: it has no model.
+- At a round boundary — a commit, a locked doc, or a decision the user made — run `cap remember --project P --kind K "text … aliases: a, b"`, 1–8 rows, kinds from `.agents/specs/usage.md`. Never `memstore put` for these rows: the verb is what refuses a row recall could not find.
+- Read back with `cap recall --project P "words"` before answering about the past. Supersede, never edit: `memstore close <old> <new>`. The tick writes none of these: it has no model.
 - The contract is `.agents/specs/usage.md`, locked.
 
 ## Knowledge record format

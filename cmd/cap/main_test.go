@@ -71,3 +71,38 @@ func TestUsageRefusesAnUnknownCommand(t *testing.T) {
 		t.Fatalf("stderr = %q, want usage", errOut.String())
 	}
 }
+
+func TestRememberAndRecallThroughTheCLI(t *testing.T) {
+	t.Setenv("MEMSTORE_DB", filepath.Join(t.TempDir(), "memory.db"))
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"remember", "--json", "--project", "cap", "--kind", "cap.decision",
+		"Cursor moved to its own scope so one tick reads few rows. aliases: cursor bucket"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("remember = %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"scope":"cap:cap"`) {
+		t.Fatalf("remember output = %q; want the row's scope", stdout.String())
+	}
+
+	stdout.Reset()
+	code = run([]string{"recall", "--json", "--project", "cap", "bucket"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("recall = %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"kind":"cap.decision"`) {
+		t.Fatalf("recall output = %q; want the row found through its alias", stdout.String())
+	}
+
+	stdout.Reset()
+	code = run([]string{"recall", "--project", "cap", "nothingmatchesthis"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "no memory") {
+		t.Fatalf("empty recall = %d %q; want a plain no-memory answer", code, stdout.String())
+	}
+
+	stdout.Reset()
+	code = run([]string{"remember", "--project", "cap", "--kind", "cap.decision", "no alias here"}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "no aliases") {
+		t.Fatalf("aliasless remember = %d %q; want the refusal", code, stderr.String())
+	}
+}
