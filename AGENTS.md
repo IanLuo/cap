@@ -59,6 +59,12 @@ nix build .
 - **The interface controls one label.** `status`, `start`, `stop` and `logs` act on `home-manager.cap` only. They never launch a task command and never read fs. `start` leaves a running watcher running; `stop` bootouts the label. `start` and `stop` read and write the one `cap.claim` row, and `status` reads it; `logs` touches no store.
 - **One watcher.** The nix module (`homeManagerModules.default`) runs `cap watch` under launchd with KeepAlive. Do not add a second supervisor or a second label.
 
+## Working history
+
+- At a round boundary — a commit, a locked doc, or a decision the user made — write 1–8 rows to `cap:<project>`, kind from `.agents/specs/usage.md`, text ending `aliases: a, b, c`. Search the scope before answering about the past.
+- Supersede, never edit; `memstore close <old> <new>`. The tick writes none of these: it has no model.
+- The contract is `.agents/specs/usage.md`, locked.
+
 ## Knowledge record format
 
 A kind `knowledge` memory with marker lines. `cap.task-kind` and `cap.project` are optional; absent means every kind or every project. `cap.project` takes one or more comma-separated project names.
