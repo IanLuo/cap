@@ -1,5 +1,5 @@
-github.com/IanLuo/memstore v0.0.0-20261019011342-42aa8a7dc357 h1:gDzfAb61QuHUtMo1BJQfeL5ez/WS8GPn2RhNVw2AYhY=
-github.com/IanLuo/memstore v0.0.0-20261019011342-42aa8a7dc357/go.mod h1:bnkhcD3wfYSfA9rQVj/3ZK7sPvHGmqMTO4IFKDb/VBg=
+github.com/IanLuo/memstore v0.0.0-20261127143936-6fe5c994c042 h1:bfUgbk/uxFXaue3+FXpxk3mvDGF7MdI+dPyrz1/Lm3I=
+github.com/IanLuo/memstore v0.0.0-20261127143936-6fe5c994c042/go.mod h1:bnkhcD3wfYSfA9rQVj/3ZK7sPvHGmqMTO4IFKDb/VBg=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
 github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3 h1:LMLX+LgTNWpfvCBdFebv6EsYotImrt/Ppc5cXIriCSo=

@@ -2,107 +2,176 @@ package main
 
 import (
 	"bytes"
-	"os"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func writeScript(t *testing.T, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "fs")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-		t.Fatalf("write fake fs: %v", err)
-	}
-	return path
-}
-
-// fakeHerdr answers one empty pane list, so a tick test never reads the user's
-// real harness.
-func fakeHerdr(t *testing.T) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "herdr")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat <<'JSON'\n{\"result\":{\"panes\":[]}}\nJSON\n"), 0o755); err != nil {
-		t.Fatalf("write fake herdr: %v", err)
-	}
-	return path
-}
-
-func TestTickCommandReportsBoardChanges(t *testing.T) {
-	t.Setenv("MEMSTORE_DB", filepath.Join(t.TempDir(), "memory.db"))
-	t.Setenv("CAP_TRACE", filepath.Join(t.TempDir(), "trace.log"))
-	t.Setenv("CAP_HERDR_BIN", fakeHerdr(t))
-	t.Setenv("CAP_FS_BIN", writeScript(t, `cat <<'JSON'
-{"ok":true,"data":{"projects":[{"project":"p","tasks":[{"task":"t-1","kind":"dev","state":"open","goal":"g","checks":["c"]}]}]}}
-JSON`))
-
-	var out, errOut bytes.Buffer
-	if code := run([]string{"tick"}, &out, &errOut); code != 0 {
-		t.Fatalf("tick exit = %d, stderr %s", code, errOut.String())
-	}
-	if !strings.Contains(out.String(), "changes:") || !strings.Contains(out.String(), "t-1") {
-		t.Fatalf("tick report = %q, want the new task named", out.String())
-	}
-}
-
-func TestTickCommandFailsClosedOnAnUnreadableBoard(t *testing.T) {
-	t.Setenv("MEMSTORE_DB", filepath.Join(t.TempDir(), "memory.db"))
-	t.Setenv("CAP_TRACE", filepath.Join(t.TempDir(), "trace.log"))
-	t.Setenv("CAP_FS_BIN", writeScript(t, `echo "store unavailable" >&2; exit 1`))
-
-	var out, errOut bytes.Buffer
-	if code := run([]string{"tick"}, &out, &errOut); code != 1 {
-		t.Fatalf("tick exit = %d, want 1", code)
-	}
-	if !strings.Contains(errOut.String(), "cap:") {
-		t.Fatalf("stderr = %q, want the cause named", errOut.String())
-	}
-	if out.String() != "" {
-		t.Fatalf("failed tick wrote a report: %q", out.String())
-	}
-}
-
-func TestUsageRefusesAnUnknownCommand(t *testing.T) {
-	var out, errOut bytes.Buffer
-	if code := run([]string{"dispatch"}, &out, &errOut); code != 2 {
-		t.Fatalf("unknown command exit = %d, want 2", code)
-	}
-	if !strings.Contains(errOut.String(), "usage: cap") {
-		t.Fatalf("stderr = %q, want usage", errOut.String())
-	}
-}
-
-func TestRememberAndRecallThroughTheCLI(t *testing.T) {
-	t.Setenv("MEMSTORE_DB", filepath.Join(t.TempDir(), "memory.db"))
-	var stdout, stderr bytes.Buffer
-
-	code := run([]string{"remember", "--json", "--project", "cap", "--kind", "cap.decision",
-		"Cursor moved to its own scope so one tick reads few rows. aliases: cursor bucket"}, &stdout, &stderr)
+func TestCLITellThenAsk(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	code, out, errOut := capRun(t, db, []string{"the deploy key lives in 1Password"}, "", nil)
 	if code != 0 {
-		t.Fatalf("remember = %d: %s", code, stderr.String())
+		t.Fatalf("remember code %d stderr %s", code, errOut)
 	}
-	if !strings.Contains(stdout.String(), `"scope":"cap:cap"`) {
-		t.Fatalf("remember output = %q; want the row's scope", stdout.String())
+	if !strings.Contains(out, "Remembered #") || !strings.Contains(out, "1Password") {
+		t.Fatalf("stdout = %q", out)
 	}
-
-	stdout.Reset()
-	code = run([]string{"recall", "--json", "--project", "cap", "bucket"}, &stdout, &stderr)
+	code, out, errOut = capRun(t, db, []string{"where does the deploy key live?"}, "", nil)
 	if code != 0 {
-		t.Fatalf("recall = %d: %s", code, stderr.String())
+		t.Fatalf("ask code %d stderr %s", code, errOut)
 	}
-	if !strings.Contains(stdout.String(), `"kind":"cap.decision"`) {
-		t.Fatalf("recall output = %q; want the row found through its alias", stdout.String())
+	if !strings.Contains(out, "the deploy key lives in 1Password") || !strings.Contains(out, "note #") {
+		t.Fatalf("stdout = %q", out)
 	}
+}
 
-	stdout.Reset()
-	code = run([]string{"recall", "--project", "cap", "nothingmatchesthis"}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "no memory") {
-		t.Fatalf("empty recall = %d %q; want a plain no-memory answer", code, stdout.String())
+func TestCLIScriptedSession(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	in := "the deploy key lives in 1Password\nwhere does the deploy key live?\n"
+	code, out, errOut := capRun(t, db, nil, in, nil)
+	if code != 0 {
+		t.Fatalf("code %d stderr %s", code, errOut)
 	}
+	if !strings.Contains(out, "Remembered #") || !strings.Contains(out, "the deploy key lives in 1Password") {
+		t.Fatalf("stdout = %q", out)
+	}
+	if strings.Contains(errOut, ">") {
+		t.Fatalf("a pipe got a prompt: %q", errOut)
+	}
+}
 
-	stdout.Reset()
-	code = run([]string{"remember", "--project", "cap", "--kind", "cap.decision", "no alias here"}, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "no aliases") {
-		t.Fatalf("aliasless remember = %d %q; want the refusal", code, stderr.String())
+func TestCLIJSON(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	code, out, errOut := capRun(t, db, []string{"--json", "the deploy key lives in 1Password"}, "", nil)
+	if code != 0 {
+		t.Fatalf("code %d stderr %s", code, errOut)
 	}
+	var got outcomeJSON
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if got.Intent != "remember" || !got.Saved || got.ID == 0 || !strings.Contains(got.Answer, "1Password") {
+		t.Fatalf("payload = %+v", got)
+	}
+	if len(got.Memories) != 1 || got.Memories[0].Scope != "cap" || got.Memories[0].Kind != "note" {
+		t.Fatalf("memories = %+v", got.Memories)
+	}
+}
+
+func TestCLIAskForcesALookup(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	// Three words would otherwise be stored. ask forces the lookup.
+	code, out, errOut := capRun(t, db, []string{"ask", "deploy key lives"}, "", nil)
+	if code != 0 {
+		t.Fatalf("code %d stderr %s", code, errOut)
+	}
+	if !strings.Contains(out, "I don't have a memory") {
+		t.Fatalf("stdout = %q", out)
+	}
+	code, recent, errOut := capRun(t, db, []string{"recent"}, "", nil)
+	if code != 0 {
+		t.Fatalf("recent code %d stderr %s", code, errOut)
+	}
+	if !strings.Contains(recent, "Nothing in scope cap yet.") {
+		t.Fatalf("recent = %q", recent)
+	}
+}
+
+func TestCLIScopeFromEnv(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	env := []string{"CAP_SCOPE=workshop"}
+	code, _, errOut := capRun(t, db, []string{"the spare key is in the drawer"}, "", env)
+	if code != 0 {
+		t.Fatalf("code %d stderr %s", code, errOut)
+	}
+	code, out, errOut := capRun(t, db, []string{"--json", "recent"}, "", env)
+	if code != 0 {
+		t.Fatalf("recent code %d stderr %s", code, errOut)
+	}
+	var got outcomeJSON
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if len(got.Memories) != 1 || got.Memories[0].Scope != "workshop" {
+		t.Fatalf("memories = %+v", got.Memories)
+	}
+}
+
+func TestCLIHelpAndUsage(t *testing.T) {
+	code, out, errOut := runOut(t, []string{"help"}, "", nil)
+	if code != 0 || !strings.Contains(out, "memory keeper") {
+		t.Fatalf("help code %d out %q err %q", code, out, errOut)
+	}
+	code, _, errOut = runOut(t, []string{"--nope"}, "", nil)
+	if code != 2 || !strings.Contains(errOut, "unknown option") {
+		t.Fatalf("usage code %d err %q", code, errOut)
+	}
+	code, _, errOut = runOut(t, []string{"ask"}, "", nil)
+	if code != 2 || !strings.Contains(errOut, "needs the words") {
+		t.Fatalf("ask code %d err %q", code, errOut)
+	}
+	code, _, errOut = runOut(t, []string{"--k", "0"}, "", nil)
+	if code != 2 {
+		t.Fatalf("k code %d err %q", code, errOut)
+	}
+}
+
+func TestCLIBadStore(t *testing.T) {
+	code, _, errOut := runOut(t, []string{"--db", t.TempDir(), "the gate code is 4412"}, "", nil)
+	if code != 1 || errOut == "" {
+		t.Fatalf("code %d err %q", code, errOut)
+	}
+}
+
+func TestCLIBadModelConfigFailsBeforeAWrite(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	var out, errb bytes.Buffer
+	code := run([]string{"--db", db, "the gate code is 4412"}, strings.NewReader(""), &out, &errb,
+		[]string{"XAI_API_KEY=secret", "CAP_API_BASE=not-a-url"})
+	if code != 1 {
+		t.Fatalf("code %d stderr %s stdout %s", code, errb.String(), out.String())
+	}
+	if strings.Contains(out.String(), "Remembered") {
+		t.Fatal("a bad model config still stored the fact")
+	}
+}
+
+func TestNoModelBuildsNoClient(t *testing.T) {
+	c, name, err := buildModel(options{noModel: true}, []string{"XAI_API_KEY=secret"})
+	if err != nil || c != nil || name != "" {
+		t.Fatalf("client %v name %q err %v", c, name, err)
+	}
+	c, name, err = buildModel(options{}, []string{"XAI_API_KEY=secret"})
+	if err != nil || c == nil || name != "grok-4.7" {
+		t.Fatalf("client %v name %q err %v", c, name, err)
+	}
+}
+
+func TestCLINoModelDoesNotComplain(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "memory.db")
+	env := []string{"XAI_API_KEY=secret", "CAP_API_BASE=http://127.0.0.1:1"}
+	if _, _, errOut := capRun(t, db, []string{"the deploy key lives in 1Password"}, "", env); errOut != "" {
+		t.Fatalf("stderr = %q", errOut)
+	}
+	_, out, errOut := capRun(t, db, []string{"where does the deploy key live?"}, "", env)
+	if strings.Contains(errOut, "model") {
+		t.Fatalf("stderr = %q", errOut)
+	}
+	if !strings.Contains(out, "1Password") {
+		t.Fatalf("stdout = %q", out)
+	}
+}
+
+func capRun(t *testing.T, db string, args []string, in string, env []string) (int, string, string) {
+	t.Helper()
+	full := append([]string{"--db", db, "--no-model"}, args...)
+	return runOut(t, full, in, env)
+}
+
+func runOut(t *testing.T, args []string, in string, env []string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(args, strings.NewReader(in), &out, &errb, env)
+	return code, out.String(), errb.String()
 }

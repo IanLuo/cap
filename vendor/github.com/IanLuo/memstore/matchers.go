@@ -241,7 +241,7 @@ func (m *Matchers) memoriesByID(ids []int64) ([]Memory, error) {
 		ph[i] = "?"
 		args[i] = id
 	}
-	rows, err := m.reader.readRows(`SELECT `+memoryCols+` FROM memory WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+	rows, err := m.reader.readRows(`SELECT `+memoryCols+` FROM memory WHERE id IN (`+strings.Join(ph, ",")+")", args...)
 	if err != nil {
 		return nil, err
 	}
