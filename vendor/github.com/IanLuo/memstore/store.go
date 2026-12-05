@@ -7,10 +7,8 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/url"
 	"os"
@@ -47,8 +45,8 @@ type Memory struct {
 	Hash       string
 
 	// Provenance — where this row came from. Put writes what the caller
-	// supplies, defaulting an empty Origin to 'native'; Import fills the
-	// imported shape. An empty OriginId, Ref or FsNode is stored as NULL.
+	// supplies, defaulting an empty Origin to 'native'. An empty OriginId, Ref
+	// or FsNode is stored as NULL.
 	Origin   string
 	OriginId string
 	Ref      string
@@ -729,254 +727,6 @@ func (s *Store) Recent(scope string, k int) ([]Memory, error) {
 	return out, nil
 }
 
-// ImportOptions carries the knobs an import can be turned with — none today;
-// the parameter exists so a later option (a scope filter, a stop-at-ts) is
-// additive and does not change callers.
-type ImportOptions struct{}
-
-// Import copies every event of an fs-style store (a database with an events
-// table) into this one, in one transaction: one memory row per event, with
-// the kind mapping and the provenance columns filled. It is one-way — a row
-// that already carries (origin, origin_id) is skipped, never re-created or
-// updated, and nothing else in this store is touched. A source it cannot read
-// or an event it cannot map fails the whole import: the transaction rolls
-// back and nothing is written. It returns the number of events imported and
-// the number skipped as already present.
-//
-// The source is never opened in place: SQLite writes -shm/-wal sidecars
-// beside any WAL-mode database it opens, read-only mode included, so opening
-// ~/.fs/store.db would write into the other store's directory. Import
-// snapshots the file (and its -wal, when hot) to a temp copy and reads that.
-func (s *Store) Import(srcStorePath string, _ ImportOptions) (imported, skipped int, err error) {
-	dir, err := os.MkdirTemp("", "memstore-import-")
-	if err != nil {
-		return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-	}
-	defer os.RemoveAll(dir)
-	srcPath := filepath.Join(dir, "source.db")
-	if err := copyFile(srcPath, srcStorePath); err != nil {
-		return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-	}
-	if _, err := os.Stat(srcStorePath + "-wal"); err == nil {
-		if err := copyFile(srcPath+"-wal", srcStorePath+"-wal"); err != nil {
-			return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-		}
-	}
-
-	src, err := sql.Open("sqlite", srcPath)
-	if err != nil {
-		return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-	}
-	defer src.Close()
-	src.SetMaxOpenConns(1)
-
-	// nodeID maps each fs node to the local id of its earliest imported row —
-	// rows of earlier runs included, so a child of a node imported before still
-	// resolves (import is resumable). Native rows can never be parents: their
-	// fs_node is NULL, and the map reads only origin = 'imported'.
-	nodeID := map[string]int64{}
-	{
-		have, err := s.db.Query(`SELECT fs_node, id FROM memory WHERE origin = 'imported' AND fs_node IS NOT NULL ORDER BY ts, id`)
-		if err != nil {
-			return 0, 0, fmt.Errorf("memstore: import: %w", err)
-		}
-		for have.Next() {
-			var node string
-			var id int64
-			if err := have.Scan(&node, &id); err != nil {
-				have.Close()
-				return 0, 0, fmt.Errorf("memstore: import: %w", err)
-			}
-			if _, ok := nodeID[node]; !ok {
-				nodeID[node] = id
-			}
-		}
-		have.Close()
-		if err := have.Err(); err != nil {
-			return 0, 0, fmt.Errorf("memstore: import: %w", err)
-		}
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, 0, fmt.Errorf("memstore: import: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Events in timestamp order, so within a node the first row seen is the
-	// earliest — the row a parent link resolves to.
-	events, err := src.Query(`SELECT id, timestamp, project_id, node_id, parent_node_id, type, payload, commit_sha
-		FROM events ORDER BY timestamp, id`)
-	if err != nil {
-		return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-	}
-	defer events.Close()
-
-	type pendingParent struct {
-		id     int64
-		parent string
-	}
-	var pend []pendingParent
-
-	for events.Next() {
-		var (
-			eventID, ts, project, eventType, payload string
-			node, parentNode, commit                 sql.NullString
-		)
-		if err := events.Scan(&eventID, &ts, &project, &node, &parentNode, &eventType, &payload, &commit); err != nil {
-			return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-		}
-		var already bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory WHERE origin = 'imported' AND origin_id = ?)`, eventID).Scan(&already); err != nil {
-			return 0, 0, fmt.Errorf("memstore: import: %w", err)
-		}
-		if already {
-			skipped++
-			continue
-		}
-
-		t, err := time.Parse(time.RFC3339Nano, ts)
-		if err != nil {
-			return 0, 0, fmt.Errorf("memstore: import from %s: event %s: %w", srcStorePath, eventID, err)
-		}
-		if t.Before(tsMin) || t.After(tsMax) {
-			return 0, 0, fmt.Errorf("memstore: import from %s: event %s: ts %s outside %s..%s", srcStorePath, eventID, t, tsMin, tsMax)
-		}
-		kind := fsTypeToKind[eventType]
-		if kind == "" {
-			kind = eventType
-		}
-		title, text, extra := importPayload(payload, eventType)
-		sum := sha256.Sum256([]byte(text))
-		res, err := tx.Exec(`
-			INSERT INTO memory
-				(id, ts, kind, scope, title, text, extra, importance, tier, status,
-				 deleted_at, parent, supersedes, found_by, hash,
-				 origin, origin_id, ref, fs_node)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', 'open', NULL, NULL, NULL, '', ?, ?, ?, ?, ?)`,
-			nil, t.UnixNano(), kind, project, title, text, extra,
-			hex.EncodeToString(sum[:]), "imported", eventID, commit, node)
-		if err != nil {
-			return 0, 0, fmt.Errorf("memstore: import from %s: event %s: %w", srcStorePath, eventID, err)
-		}
-		local, err := res.LastInsertId()
-		if err != nil {
-			return 0, 0, fmt.Errorf("memstore: import from %s: event %s: %w", srcStorePath, eventID, err)
-		}
-		// With an embedder configured the row embeds in this same transaction;
-		// an embedding failure rolls the whole import back.
-		if s.matchers.embedder != nil {
-			v, err := s.matchers.embedder(text)
-			if err != nil {
-				return 0, 0, fmt.Errorf("memstore: import from %s: event %s: embed: %w", srcStorePath, eventID, err)
-			}
-			if err := s.storeVector(tx, local, v); err != nil {
-				return 0, 0, fmt.Errorf("memstore: import from %s: event %s: %w", srcStorePath, eventID, err)
-			}
-		}
-		if node.Valid && node.String != "" {
-			if _, ok := nodeID[node.String]; !ok {
-				nodeID[node.String] = local
-			}
-		}
-		if parentNode.Valid && parentNode.String != "" {
-			pend = append(pend, pendingParent{local, parentNode.String})
-		}
-		imported++
-	}
-	if err := events.Err(); err != nil {
-		return 0, 0, fmt.Errorf("memstore: import from %s: %w", srcStorePath, err)
-	}
-
-	// Parents resolve after every insert, so a parent later in the file links;
-	// a parent_node_id that names no imported row (now or in an earlier run)
-	// stays NULL and does not fail the import.
-	for _, p := range pend {
-		pid, ok := nodeID[p.parent]
-		if !ok {
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE memory SET parent = ? WHERE id = ?`, pid, p.id); err != nil {
-			return 0, 0, fmt.Errorf("memstore: import: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, 0, fmt.Errorf("memstore: import: %w", err)
-	}
-	return imported, skipped, nil
-}
-
-// fsTypeToKind maps the fs event types the card names to memory kinds; a type
-// the table does not name keeps its fs name (kinds are open labelled).
-var fsTypeToKind = map[string]string{
-	"decision-recorded": "decision",
-	"knowledge-added":   "knowledge",
-	"task-created":      "task",
-	"report-recorded":   "report",
-	"plan-recorded":     "plan",
-	"delivery-recorded": "event",
-	"status-changed":    "event",
-}
-
-// payloadTextOrder is the order title and text take the payload's text-ish
-// field in: first present wins.
-var payloadTextOrder = []string{"goal", "summary", "line", "body"}
-
-// importPayload splits an event's payload into title, text and extra. title
-// and text both take the first present text-ish field (trimmed); with none,
-// title falls back to the event type and text to the raw payload. extra is
-// whatever of the payload remains once the taken field is set aside — a
-// payload whose text is the whole payload has no remainder.
-func importPayload(payload, eventType string) (title, text, extra string) {
-	raw := strings.TrimSpace(payload)
-	var obj map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &obj) == nil {
-		for _, k := range payloadTextOrder {
-			rawv, ok := obj[k]
-			if !ok {
-				continue
-			}
-			var v string
-			if err := json.Unmarshal(rawv, &v); err != nil {
-				continue
-			}
-			if v = strings.TrimSpace(v); v == "" {
-				continue
-			}
-			title, text = v, v
-			delete(obj, k)
-			if len(obj) > 0 {
-				if rest, err := json.Marshal(obj); err == nil {
-					extra = string(rest)
-				}
-			}
-			return title, text, extra
-		}
-	}
-	return eventType, raw, ""
-}
-
-// copyFile copies one file's bytes to another; a copy that fails halfway
-// leaves no destination behind.
-func copyFile(dst, src string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
-	}
-	return out.Close()
-}
-
 // scanAll reads every Memory a query's rows carry; the caller closes rows.
 func scanAll(rows *sql.Rows) ([]Memory, error) {
 	var out []Memory
@@ -1023,9 +773,21 @@ type Stats struct {
 	Newest    *time.Time
 	Oldest    *time.Time
 
+	// Scopes is one entry per distinct scope holding live rows, biggest first
+	// and ties by scope name, so a caller can list the store's projects. The
+	// empty scope is a real entry: rows written without one count under "".
+	// Forgotten rows contribute nothing.
+	Scopes []ScopeCount
+
 	// VectorRows is how many rows carry a vector; nil when no embedder is
 	// configured, so the coverage (VectorRows/Total) is absent, not zero.
 	VectorRows *int64 `json:"VectorRows,omitempty"`
+}
+
+// ScopeCount is one scope and how many live rows it holds.
+type ScopeCount struct {
+	Scope string
+	Rows  int64
 }
 
 // Stats returns the store's shape; it writes nothing.
@@ -1048,6 +810,26 @@ func (s *Store) Stats() (Stats, error) {
 		return st, fmt.Errorf("memstore: stats: %w", err)
 	}
 	st.Newest, st.Oldest = unixTime(newest), unixTime(oldest)
+	// One grouped read answers "which projects does this store hold?" without a
+	// second interface: it is the same table and the same live-row rule every
+	// other read uses.
+	rows, err := s.db.Query(`SELECT scope, count(*) FROM memory WHERE deleted_at IS NULL
+		GROUP BY scope ORDER BY count(*) DESC, scope`)
+	if err != nil {
+		return st, fmt.Errorf("memstore: stats: %w", err)
+	}
+	defer rows.Close()
+	st.Scopes = []ScopeCount{}
+	for rows.Next() {
+		var sc ScopeCount
+		if err := rows.Scan(&sc.Scope, &sc.Rows); err != nil {
+			return st, fmt.Errorf("memstore: stats: %w", err)
+		}
+		st.Scopes = append(st.Scopes, sc)
+	}
+	if err := rows.Err(); err != nil {
+		return st, fmt.Errorf("memstore: stats: %w", err)
+	}
 	if s.matchers.embedder != nil {
 		var n int64
 		if err := s.db.QueryRow(`SELECT count(*) FROM record_vec`).Scan(&n); err != nil {

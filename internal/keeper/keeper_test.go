@@ -1,0 +1,359 @@
+package keeper_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/IanLuo/cap/internal/keeper"
+	"github.com/IanLuo/cap/internal/llm"
+	"github.com/IanLuo/cap/internal/memory"
+)
+
+func TestTellThenAsk(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	saved, err := k.Turn(ctx, "the deploy key lives in 1Password", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatalf("remember: %v", err)
+	}
+	if !saved.Saved || saved.Intent != keeper.IntentRemember {
+		t.Fatalf("outcome = %+v", saved)
+	}
+	if !strings.Contains(saved.Answer, "1Password") || !strings.Contains(saved.Answer, "Remembered #") {
+		t.Fatalf("answer = %q", saved.Answer)
+	}
+
+	got, err := k.Turn(ctx, "where does the deploy key live?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if got.Intent != keeper.IntentAsk {
+		t.Fatalf("intent = %s", got.Intent)
+	}
+	if !strings.Contains(got.Answer, "the deploy key lives in 1Password") {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+	if !strings.Contains(got.Answer, "note #") {
+		t.Fatalf("answer = %q, want the citation", got.Answer)
+	}
+}
+
+func TestASharedWordIsNotEnough(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "the deploy key lives in 1Password", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(ctx, "where is the zircon key?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "I don't have a memory about that." {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+	if strings.Contains(got.Answer, "1Password") {
+		t.Fatalf("an unrelated key was offered: %q", got.Answer)
+	}
+}
+
+func TestNoMemoryDoesNotInvent(t *testing.T) {
+	k, store := newKeeper(t, "")
+	model := &scripted{reply: "The zircon key is under the mat."}
+	k.Model = model
+	got, err := k.Turn(context.Background(), "where is the zircon key?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "I don't have a memory about that." {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+	if model.calls != 0 {
+		t.Fatalf("model calls = %d, want 0", model.calls)
+	}
+	items, err := store.Recent("", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("a miss wrote rows: %+v", items)
+	}
+}
+
+func TestGreetingStoresNothing(t *testing.T) {
+	k, store := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "hello", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Intent != keeper.IntentChat || got.Saved {
+		t.Fatalf("outcome = %+v", got)
+	}
+	items, err := store.Recent("", 10)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("items = %+v err %v", items, err)
+	}
+}
+
+func TestDuplicateStatement(t *testing.T) {
+	k, store := newKeeper(t, "")
+	ctx := context.Background()
+	first, err := k.Turn(ctx, "the gate code is 4412", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := k.Turn(ctx, "Remember that the gate code is 4412", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Saved || !second.Known || first.Item.ID != second.Item.ID {
+		t.Fatalf("first = %+v\nsecond = %+v", first, second)
+	}
+	items, err := store.Recent("cap", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("rows = %d, want 1", len(items))
+	}
+}
+
+func TestRememberPrefixStripped(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "note: the meeting is at noon", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Item.Text != "the meeting is at noon" {
+		t.Fatalf("stored %q", got.Item.Text)
+	}
+	if strings.Contains(got.Item.Text, "note:") {
+		t.Fatalf("the instruction was stored: %q", got.Item.Text)
+	}
+}
+
+func TestQuestionSearchesEveryScope(t *testing.T) {
+	k, store := newKeeper(t, "cap")
+	if _, err := store.Put("work", "editor", "Ian uses helix"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(context.Background(), "what editor does Ian use?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Answer, "Ian uses helix") {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+}
+
+func TestWritesLandInTheKeeperScope(t *testing.T) {
+	k, store := newKeeper(t, "workshop")
+	if _, err := k.Turn(context.Background(), "the spare key is in the drawer", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	capRows, err := store.Recent("cap", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capRows) != 0 {
+		t.Fatalf("default scope received the row: %+v", capRows)
+	}
+	rows, err := store.Recent("workshop", 10)
+	if err != nil || len(rows) != 1 || rows[0].Text != "the spare key is in the drawer" {
+		t.Fatalf("workshop rows = %+v err %v", rows, err)
+	}
+}
+
+func TestPronounWithNoHistoryIsAMiss(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "where is it?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "I don't have a memory about that." {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+}
+
+func TestFollowUpBorrowsTheLastMemory(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	saved, err := k.Turn(ctx, "the deploy key lives in 1Password", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := []keeper.Exchange{{User: "the deploy key lives in 1Password", Answer: saved.Answer, Items: saved.Items}}
+	got, err := k.Turn(ctx, "where is it?", keeper.IntentAuto, prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Answer, "1Password") {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+}
+
+func TestTitleIsTheFirstTwelveWords(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	text := "one two three four five six seven eight nine ten eleven twelve thirteen"
+	got, err := k.Turn(context.Background(), text, keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(strings.Fields(got.Item.Title)); n != 12 {
+		t.Fatalf("title = %q (%d words)", got.Item.Title, n)
+	}
+	if got.Item.Text != text {
+		t.Fatalf("text was rewritten: %q", got.Item.Text)
+	}
+}
+
+func TestModelPhrasesHits(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "the deploy key lives in 1Password", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	model := &scripted{reply: "The deploy key is in 1Password."}
+	k.Model = model
+	got, err := k.Turn(ctx, "where does the deploy key live?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "The deploy key is in 1Password." {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+	if model.calls != 1 {
+		t.Fatalf("calls = %d", model.calls)
+	}
+	var user string
+	for _, m := range model.last {
+		if m.Role == "user" {
+			user = m.Content
+		}
+	}
+	if !strings.Contains(user, "the deploy key lives in 1Password") || !strings.Contains(user, "where does the deploy key live?") {
+		t.Fatalf("model was not shown the memory and the question:\n%s", user)
+	}
+	if model.last[0].Role != "system" || !strings.Contains(model.last[0].Content, "only the memories") {
+		t.Fatalf("system = %+v", model.last[0])
+	}
+}
+
+func TestModelErrorFallsBack(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "the deploy key lives in 1Password", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	k.Model = &scripted{err: errors.New("connection refused")}
+	got, err := k.Turn(ctx, "where does the deploy key live?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatalf("model failure failed the turn: %v", err)
+	}
+	if got.ModelError == nil || !strings.Contains(got.Answer, "the deploy key lives in 1Password") {
+		t.Fatalf("outcome = %+v", got)
+	}
+}
+
+func TestModelIsNotCalledWhenRemembering(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	model := &scripted{reply: "nope"}
+	k.Model = model
+	got, err := k.Turn(context.Background(), "the spare key is in the drawer", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Saved || model.calls != 0 {
+		t.Fatalf("saved %v calls %d", got.Saved, model.calls)
+	}
+}
+
+func TestTwoHitsAreListed(t *testing.T) {
+	k, store := newKeeper(t, "")
+	if _, err := store.Put("cap", "one", "alpha lives in one place"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put("cap", "two", "alpha lives in another place"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(context.Background(), "where does alpha live?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Answer, "I have 2 memories.") {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+	if !strings.Contains(got.Answer, "one place") || !strings.Contains(got.Answer, "another place") {
+		t.Fatalf("answer = %q", got.Answer)
+	}
+}
+
+func TestUnreadableStoreFailsClosed(t *testing.T) {
+	k, store := newKeeper(t, "")
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Turn(context.Background(), "the gate code is 4412", keeper.IntentAuto, nil); err == nil {
+		t.Fatal("a closed store remembered something")
+	}
+}
+
+func TestRecentListsTheScope(t *testing.T) {
+	k, _ := newKeeper(t, "cap")
+	if _, err := k.Turn(context.Background(), "the spare key is in the drawer", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	text, items, err := k.Recent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !strings.Contains(text, "spare key") {
+		t.Fatalf("recent = %q items %+v", text, items)
+	}
+}
+
+func TestEmptyRememberAsksWhat(t *testing.T) {
+	k, store := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "remember that", keeper.IntentRemember, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Saved || got.Answer != "What should I remember?" {
+		t.Fatalf("outcome = %+v", got)
+	}
+	items, _ := store.Recent("", 10)
+	if len(items) != 0 {
+		t.Fatalf("wrote %+v", items)
+	}
+}
+
+type scripted struct {
+	reply string
+	err   error
+	calls int
+	last  []llm.Message
+}
+
+func (s *scripted) Complete(_ context.Context, m []llm.Message) (string, error) {
+	s.calls++
+	s.last = m
+	if s.err != nil {
+		return "", s.err
+	}
+	return s.reply, nil
+}
+
+func newKeeper(t *testing.T, scope string) (*keeper.Keeper, *memory.Store) {
+	t.Helper()
+	if scope == "" {
+		scope = "cap"
+	}
+	s, err := memory.Open(filepath.Join(t.TempDir(), "memory.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return &keeper.Keeper{Store: s, Scope: scope, K: 5}, s
+}

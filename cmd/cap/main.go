@@ -1,504 +1,415 @@
-// Command cap is the coordinator's watcher and advisor. `cap tick` reads the
-// board, reports what changed and ranks what is next; it takes no action. `cap
-// act <task>` runs one instruction. `cap watch` repeats the tick on the 30 s
-// clock. `cap status`, `start`, `stop` and `logs` are the operator interface
-// around the supervised watcher: they control cap's own launchd label and never
-// launch a task command.
+// Command cap is a memory keeper. You talk to it; it stores a statement in
+// memstore and answers a question from what that file holds. With an API key
+// it asks an OpenAI-compatible chat model to phrase the answer. Without one
+// it prints the memories themselves.
 package main
 
 import (
-	"context"
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/IanLuo/cap/internal/board"
-	"github.com/IanLuo/cap/internal/launch"
-	"github.com/IanLuo/cap/internal/service"
-	"github.com/IanLuo/cap/internal/state"
-	"github.com/IanLuo/cap/internal/trace"
-	"github.com/IanLuo/cap/internal/watcher"
+	"github.com/IanLuo/cap/internal/keeper"
+	"github.com/IanLuo/cap/internal/llm"
+	"github.com/IanLuo/cap/internal/memory"
 )
 
+// The compiler checks the real store against the seam the keeper talks to.
+var _ keeper.Store = (*memory.Store)(nil)
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Environ()))
 }
 
-// options are the flags every verb accepts.
+const shortUsage = `usage: cap [<words>]
+       cap ask <words>
+       cap remember <words>
+       cap recent
+       cap help
+`
+
+const helpText = `cap is a memory keeper. You talk to it. A statement is stored in memstore,
+and a question is answered from what that file holds.
+
+  cap                         talk, one line at a time
+  cap <words>                 say one thing
+  cap ask <words>             look something up
+  cap remember <words>        store something
+  cap recent                  list what this scope holds
+
+A statement is stored. A question — a question mark, or a leading question
+word — is answered from the store. One or two words are a lookup. hi, thanks,
+and help are neither, and nothing is written.
+
+  --db PATH       store file (default $MEMSTORE_DB or ~/.memstore/memory.db)
+  --scope NAME    where new memories are written (default cap, or $CAP_SCOPE)
+  --k N           how many memories an answer may use (default 5)
+  --json          print one JSON object per turn
+  --model NAME    model that phrases answers (default $CAP_MODEL or grok-4.7)
+  --no-model      answer from the store even when a key is set
+
+With $XAI_API_KEY or $CAP_API_KEY, answers are phrased by an OpenAI-compatible
+chat endpoint ($CAP_API_BASE, default https://api.x.ai/v1). With no key, cap
+prints the memories themselves. The key stays in the environment.
+
+In a session, /recent lists the scope, /help prints this, and /quit ends it.
+`
+
 type options struct {
-	json    bool
-	tail    int
-	k       int
-	confirm bool
-	session string
-	pane    string
-	project string
-	kind    string
-	title   string
-	args    []string
+	db       string
+	scope    string
+	scopeSet bool
+	model    string
+	k        int
+	json     bool
+	noModel  bool
+	help     bool
+	verb     string
+	text     string
 }
 
-func parseOpts(args []string) (options, error) {
-	o := options{tail: 50, k: 5}
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string) int {
+	o, err := parse(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n\n%s", err, shortUsage)
+		return 2
+	}
+	if o.help || o.verb == "help" {
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	if (o.verb == "ask" || o.verb == "remember") && strings.TrimSpace(o.text) == "" {
+		fmt.Fprintf(stderr, "cap: %s needs the words\n\n%s", o.verb, shortUsage)
+		return 2
+	}
+	if (o.verb == "recent" || o.verb == "chat") && strings.TrimSpace(o.text) != "" {
+		fmt.Fprintf(stderr, "cap: %s takes no text\n\n%s", o.verb, shortUsage)
+		return 2
+	}
+
+	store, err := memory.Open(o.db)
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+	defer store.Close()
+
+	model, modelName, err := buildModel(o, env)
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+	k := &keeper.Keeper{
+		Store: store,
+		Model: model,
+		Scope: scopeFrom(o, env),
+		K:     o.k,
+	}
+	switch o.verb {
+	case "recent":
+		return recent(k, stdout, stderr, o.json)
+	case "ask", "remember":
+		return one(k, o.text, force(o.verb), stdout, stderr, o.json)
+	case "chat":
+		return session(k, store.Path(), stdin, stdout, stderr, o.json, isTerminal(stdin), modelName)
+	default:
+		if strings.TrimSpace(o.text) != "" {
+			return one(k, o.text, keeper.IntentAuto, stdout, stderr, o.json)
+		}
+		return session(k, store.Path(), stdin, stdout, stderr, o.json, isTerminal(stdin), modelName)
+	}
+}
+
+func force(verb string) keeper.Intent {
+	switch verb {
+	case "ask":
+		return keeper.IntentAsk
+	case "remember":
+		return keeper.IntentRemember
+	default:
+		return keeper.IntentAuto
+	}
+}
+
+func buildModel(o options, env []string) (llm.Completer, string, error) {
+	if o.noModel {
+		return nil, "", nil
+	}
+	cfg, ok := llm.ConfigFrom(env, o.model)
+	if !ok {
+		return nil, "", nil
+	}
+	c, err := llm.New(cfg, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	return c, cfg.Model, nil
+}
+
+func scopeFrom(o options, env []string) string {
+	if o.scopeSet {
+		return o.scope
+	}
+	for _, e := range env {
+		k, v, ok := strings.Cut(e, "=")
+		if ok && k == "CAP_SCOPE" {
+			return v
+		}
+	}
+	return memory.DefaultScope
+}
+
+func one(k *keeper.Keeper, text string, intent keeper.Intent, stdout, stderr io.Writer, asJSON bool) int {
+	out, err := k.Turn(nil, text, intent, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+	return writeOutcome(stdout, stderr, out, asJSON)
+}
+
+func recent(k *keeper.Keeper, stdout, stderr io.Writer, asJSON bool) int {
+	text, items, err := k.Recent()
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+	if !asJSON {
+		fmt.Fprintln(stdout, text)
+		return 0
+	}
+	if items == nil {
+		items = []memory.Item{}
+	}
+	return writeJSON(stdout, stderr, outcomeJSON{Intent: "recent", Answer: text, Memories: jsonItems(items)})
+}
+
+func session(k *keeper.Keeper, path string, stdin io.Reader, stdout, stderr io.Writer, asJSON, interactive bool, modelName string) int {
+	if interactive {
+		mode := "retrieval only"
+		if modelName != "" {
+			mode = modelName
+		}
+		fmt.Fprintf(stderr, "cap  %s  scope %s  %s\n", mode, scopeLabel(k.Scope), path)
+	}
+	in := bufio.NewReader(stdin)
+	var prior []keeper.Exchange
+	for {
+		if interactive {
+			fmt.Fprint(stderr, "> ")
+		}
+		line, err := in.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		if strings.TrimSpace(line) != "" {
+			if strings.HasPrefix(strings.TrimSpace(line), "/") {
+				if stop, code := slash(k, strings.TrimSpace(line), stdout, stderr, asJSON); stop {
+					return code
+				}
+			} else {
+				out, terr := k.Turn(nil, line, keeper.IntentAuto, prior)
+				if terr != nil {
+					fmt.Fprintf(stderr, "cap: %v\n", terr)
+					return 1
+				}
+				if code := writeOutcome(stdout, stderr, out, asJSON); code != 0 {
+					return code
+				}
+				prior = append(prior, keeper.Exchange{User: line, Answer: out.Answer, Items: out.Items})
+				if len(prior) > 6 {
+					prior = prior[len(prior)-6:]
+				}
+			}
+		}
+		if err == io.EOF {
+			return 0
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "cap: %v\n", err)
+			return 1
+		}
+	}
+}
+
+// slash handles a session command. stop is true when the session should end
+// or the command failed; code is the exit code in that case.
+func slash(k *keeper.Keeper, line string, stdout, stderr io.Writer, asJSON bool) (bool, int) {
+	switch line {
+	case "/quit", "/exit", "/q":
+		return true, 0
+	case "/help":
+		fmt.Fprint(stdout, helpText)
+		return false, 0
+	case "/recent":
+		if code := recent(k, stdout, stderr, asJSON); code != 0 {
+			return true, code
+		}
+		return false, 0
+	default:
+		fmt.Fprintf(stderr, "cap: I don't know %s. /help lists the commands.\n", line)
+		return false, 0
+	}
+}
+
+func scopeLabel(scope string) string {
+	if scope == "" {
+		return "(none)"
+	}
+	return scope
+}
+
+func writeOutcome(stdout, stderr io.Writer, out keeper.Outcome, asJSON bool) int {
+	if out.ModelError != nil {
+		fmt.Fprintf(stderr, "cap: model: %v\nanswering from the store\n", out.ModelError)
+	}
+	if !asJSON {
+		if _, err := fmt.Fprintln(stdout, out.Answer); err != nil {
+			fmt.Fprintf(stderr, "cap: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	payload := outcomeJSON{
+		Intent:   out.Intent.String(),
+		Answer:   out.Answer,
+		Saved:    out.Saved,
+		Known:    out.Known,
+		Memories: jsonItems(out.Items),
+	}
+	if out.Item.ID != 0 {
+		payload.ID = out.Item.ID
+	}
+	return writeJSON(stdout, stderr, payload)
+}
+
+type outcomeJSON struct {
+	Intent   string     `json:"intent"`
+	Answer   string     `json:"answer"`
+	ID       int64      `json:"id,omitempty"`
+	Saved    bool       `json:"saved,omitempty"`
+	Known    bool       `json:"known,omitempty"`
+	Memories []itemJSON `json:"memories,omitempty"`
+}
+
+type itemJSON struct {
+	ID    int64  `json:"id"`
+	Kind  string `json:"kind"`
+	Scope string `json:"scope"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+func jsonItems(items []memory.Item) []itemJSON {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]itemJSON, 0, len(items))
+	for _, it := range items {
+		out = append(out, itemJSON{ID: it.ID, Kind: it.Kind, Scope: it.Scope, Title: it.Title, Text: it.Text})
+	}
+	return out
+}
+
+func writeJSON(stdout, stderr io.Writer, v any) int {
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func parse(args []string) (options, error) {
+	o := options{k: 5}
+	var words []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		take := func(name string) (string, error) {
+			if v, ok := strings.CutPrefix(a, name+"="); ok {
+				return v, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", name)
+			}
+			i++
+			return args[i], nil
+		}
 		switch {
+		case a == "--help" || a == "-h":
+			o.help = true
 		case a == "--json":
 			o.json = true
-		case a == "--confirm":
-			o.confirm = true
-		case a == "--session":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--session needs an id")
-			}
-			i++
-			o.session = args[i]
-		case strings.HasPrefix(a, "--session="):
-			o.session = strings.TrimPrefix(a, "--session=")
-			if o.session == "" {
-				return o, fmt.Errorf("--session needs an id")
-			}
-		case a == "--pane":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--pane needs an id")
-			}
-			i++
-			o.pane = args[i]
-		case strings.HasPrefix(a, "--pane="):
-			o.pane = strings.TrimPrefix(a, "--pane=")
-			if o.pane == "" {
-				return o, fmt.Errorf("--pane needs an id")
-			}
-		case a == "--tail":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--tail needs a number")
-			}
-			i++
-			n, err := parseTail(args[i])
+		case a == "--no-model":
+			o.noModel = true
+		case a == "--db" || strings.HasPrefix(a, "--db="):
+			v, err := take("--db")
 			if err != nil {
 				return o, err
 			}
-			o.tail = n
-		case strings.HasPrefix(a, "--tail="):
-			n, err := parseTail(strings.TrimPrefix(a, "--tail="))
+			if v == "" {
+				return o, fmt.Errorf("--db needs a path")
+			}
+			o.db = v
+		case a == "--scope" || strings.HasPrefix(a, "--scope="):
+			v, err := take("--scope")
 			if err != nil {
 				return o, err
 			}
-			o.tail = n
-		case a == "--k":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--k needs a number")
-			}
-			i++
-			n, err := parseCount(args[i])
+			o.scope = v
+			o.scopeSet = true
+		case a == "--model" || strings.HasPrefix(a, "--model="):
+			v, err := take("--model")
 			if err != nil {
 				return o, err
+			}
+			if v == "" {
+				return o, fmt.Errorf("--model needs a name")
+			}
+			o.model = v
+		case a == "--k" || strings.HasPrefix(a, "--k="):
+			v, err := take("--k")
+			if err != nil {
+				return o, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return o, fmt.Errorf("--k wants a positive number, got %q", v)
 			}
 			o.k = n
-		case strings.HasPrefix(a, "--k="):
-			n, err := parseCount(strings.TrimPrefix(a, "--k="))
-			if err != nil {
-				return o, err
-			}
-			o.k = n
-		case a == "--project":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--project needs a name")
-			}
-			i++
-			o.project = args[i]
-		case strings.HasPrefix(a, "--project="):
-			o.project = strings.TrimPrefix(a, "--project=")
-		case a == "--kind":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--kind needs a name")
-			}
-			i++
-			o.kind = args[i]
-		case strings.HasPrefix(a, "--kind="):
-			o.kind = strings.TrimPrefix(a, "--kind=")
-		case a == "--title":
-			if i+1 >= len(args) {
-				return o, fmt.Errorf("--title needs text")
-			}
-			i++
-			o.title = args[i]
-		case strings.HasPrefix(a, "--title="):
-			o.title = strings.TrimPrefix(a, "--title=")
 		case strings.HasPrefix(a, "-"):
 			return o, fmt.Errorf("unknown option %q", a)
 		default:
-			o.args = append(o.args, a)
+			words = append(words, a)
 		}
+	}
+	if o.help {
+		return o, nil
+	}
+	if len(words) == 0 {
+		return o, nil
+	}
+	switch words[0] {
+	case "ask", "remember", "recent", "chat", "help":
+		o.verb = words[0]
+		o.text = strings.Join(words[1:], " ")
+	default:
+		o.text = strings.Join(words, " ")
 	}
 	return o, nil
 }
 
-func parseTail(v string) (int, error) {
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("--tail wants a positive number, got %q", v)
+func isTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
 	}
-	return n, nil
-}
-
-func parseCount(v string) (int, error) {
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("--k wants a positive number, got %q", v)
-	}
-	return n, nil
-}
-
-func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		usage(stderr)
-		return 2
-	}
-	verb := args[0]
-	opts, err := parseOpts(args[1:])
+	fi, err := f.Stat()
 	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		usage(stderr)
-		return 2
+		return false
 	}
-	switch verb {
-	case "tick":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return tickCmd(opts, stdout, stderr)
-	case "watch":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return watchCmd(opts, stdout, stderr)
-	case "act":
-		if len(opts.args) != 1 {
-			usage(stderr)
-			return 2
-		}
-		return actCmd(opts.args[0], opts, stdout, stderr)
-	case "claim":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return claimCmd(opts, stdout, stderr)
-	case "remember":
-		return rememberCmd(opts, stdout, stderr)
-	case "recall":
-		return recallCmd(opts, stdout, stderr)
-	case "status":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return statusCmd(opts, stdout, stderr)
-	case "start":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return startCmd(opts, stdout, stderr)
-	case "stop":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return stopCmd(opts, stdout, stderr)
-	case "logs":
-		if len(opts.args) != 0 {
-			usage(stderr)
-			return 2
-		}
-		return logsCmd(opts, stdout, stderr)
-	case "help", "-h", "--help":
-		usage(stdout)
-		return 0
-	default:
-		usage(stderr)
-		return 2
-	}
-}
-
-func tickCmd(o options, stdout, stderr io.Writer) int {
-	store, log, err := open()
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	defer store.CloseDB()
-
-	w := newWatcher(store, log)
-	report, err := w.Tick(context.Background())
-	if err != nil {
-		log.Write(map[string]any{"kind": "tick", "at": time.Now().UTC().Format(time.RFC3339Nano), "result": "error", "error": err.Error()})
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	return writeReport(stdout, stderr, report, o.json)
-}
-
-func watchCmd(o options, stdout, stderr io.Writer) int {
-	store, log, err := open()
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	defer store.CloseDB()
-
-	w := newWatcher(store, log)
-	ticker := time.NewTicker(watcher.DefaultInterval)
-	defer ticker.Stop()
-	for {
-		report, err := w.Tick(context.Background())
-		if err != nil {
-			log.Write(map[string]any{"kind": "tick", "at": time.Now().UTC().Format(time.RFC3339Nano), "result": "error", "error": err.Error()})
-			fmt.Fprintf(stderr, "cap: %v\n", err)
-		} else if code := writeReport(stdout, stderr, report, o.json); code != 0 {
-			return code
-		}
-		<-ticker.C
-	}
-}
-
-func actCmd(tid string, o options, stdout, stderr io.Writer) int {
-	store, log, err := open()
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	defer store.CloseDB()
-
-	if err := takeClaim(store, o.claimSession(), time.Now()); err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-
-	d := &watcher.Dispatcher{Board: board.Client{Bin: fsBin()}, Store: store, Launcher: launch.Detached{}, Trace: log}
-	result, err := d.Act(context.Background(), tid)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	if o.json {
-		return emitJSON(stdout, stderr, actJSON{
-			Task: result.Task, Command: result.Command, Knowledge: result.Knowledge,
-			Agent: result.Agent, Launched: result.Launched,
-		})
-	}
-	fmt.Fprintf(stdout, "launched %s for %s (knowledge %s, agent %s)\n", watcher.ShortCommand(result.Command), result.Task, result.Knowledge, result.Agent)
-	return 0
-}
-
-func statusCmd(o options, stdout, stderr io.Writer) int {
-	ctx := context.Background()
-	svc := service.New()
-	st, err := svc.State(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	events, err := trace.Tail(tracePath(), 200)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: read trace: %v\n", err)
-		return 1
-	}
-	store, err := state.Open("")
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	claim, err := openClaim(store)
-	store.CloseDB()
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	s := newStatus(svc, st, events, time.Now(), claim)
-	if o.json {
-		return emitJSON(stdout, stderr, s)
-	}
-	fmt.Fprint(stdout, s.Text())
-	return 0
-}
-
-// gated is the claim gate for the operator verbs: `start` and `stop` run only
-// for the session that holds cap. It renews the holder's lease.
-func gated(o options, stderr io.Writer) int {
-	store, err := state.Open("")
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	defer store.CloseDB()
-	if err := takeClaim(store, o.claimSession(), time.Now()); err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-func startCmd(o options, stdout, stderr io.Writer) int {
-	ctx := context.Background()
-	svc := service.New()
-	if code := gated(o, stderr); code != 0 {
-		return code
-	}
-	if err := svc.Start(ctx); err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	st, err := svc.State(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	a := newAction("start", svc, st)
-	if o.json {
-		return emitJSON(stdout, stderr, a)
-	}
-	fmt.Fprint(stdout, a.Text())
-	return 0
-}
-
-func stopCmd(o options, stdout, stderr io.Writer) int {
-	ctx := context.Background()
-	svc := service.New()
-	if code := gated(o, stderr); code != 0 {
-		return code
-	}
-	if err := svc.Stop(ctx); err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	st, err := svc.State(ctx)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
-	a := newAction("stop", svc, st)
-	if o.json {
-		return emitJSON(stdout, stderr, a)
-	}
-	fmt.Fprint(stdout, a.Text())
-	return 0
-}
-
-func logsCmd(o options, stdout, stderr io.Writer) int {
-	events, err := trace.Tail(tracePath(), o.tail)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: read trace: %v\n", err)
-		return 1
-	}
-	if o.json {
-		return emitJSON(stdout, stderr, logsJSON{Path: tracePath(), Lines: events})
-	}
-	for _, event := range events {
-		line, err := json.Marshal(event)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintln(stdout, string(line))
-	}
-	return 0
-}
-
-func writeReport(stdout, stderr io.Writer, report watcher.Report, asJSON bool) int {
-	if !asJSON {
-		fmt.Fprint(stdout, report.String())
-		return 0
-	}
-	return emitJSON(stdout, stderr, newReport(report))
-}
-
-func emitJSON(stdout, stderr io.Writer, v any) int {
-	if err := json.NewEncoder(stdout).Encode(v); err != nil {
-		fmt.Fprintf(stderr, "cap: encode json: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-func open() (*state.MemStore, *trace.Log, error) {
-	store, err := state.Open("")
-	if err != nil {
-		return nil, nil, err
-	}
-	return store, trace.Open(tracePath()), nil
-}
-
-// newWatcher wires the clock path: one board read and the report. It has no
-// launcher and no agent seam, so a tick can take no action.
-func newWatcher(store *state.MemStore, log *trace.Log) *watcher.Watcher {
-	return &watcher.Watcher{
-		Board: board.Client{Bin: fsBin()},
-		Store: store,
-		Trace: log,
-	}
-}
-
-func fsBin() string {
-	if v := os.Getenv("CAP_FS_BIN"); v != "" {
-		return v
-	}
-	return "fs"
-}
-
-func tracePath() string {
-	if v := os.Getenv("CAP_TRACE"); v != "" {
-		return v
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".cap", "trace.log")
-}
-
-func usage(w io.Writer) {
-	fmt.Fprint(w, `usage: cap <command> [--json]
-
-  cap tick            one board read: report what changed, rank what is next
-  cap watch           repeat the tick every 30 s (supervised by launchd)
-  cap act <task>      run one instruction for a named task (needs the claim)
-  cap claim           take or renew the claim on cap's write verbs
-  cap remember        write one working-history row (needs --project and --kind)
-  cap recall          read a project's rows back by word (needs --project)
-  cap status          watcher state: running, pid, last tick, last error, claim
-  cap start           start the watcher's launchd agent (needs the claim)
-  cap stop            stop the watcher's launchd agent (needs the claim)
-  cap logs [--tail N] print the last N trace events (default 50)
-
-  --json              one JSON object per call, one per tick for watch
-  --session S         the caller's identity (default $CAP_SESSION)
-  --pane P            the caller's pane id; the claim records it as the holder's address
-  --project P         the project whose rows remember writes and recall reads
-  --kind K            cap.session, cap.note, cap.decision, cap.judgment,
-                      cap.rule, cap.todo or cap.question (.agents/specs/usage.md)
-  --title T           the row's title; the first sentence is the default
-  --k N               how many rows recall returns (default 5)
-  --confirm           take an unclaimed or stale cap; the user must agree first
-
-A working-history row ends with its aliases: 'aliases: a, b, c'. The store
-refuses a row with no alias, no project, empty text, or an undeclared kind,
-because that is the row recall cannot find.
-
-The board comes from "fs status" only. cap writes nothing in fs and never
-claims there, and a tick takes no action: it reports and ranks. One session
-holds the cap claim; act, start and stop refuse any other session. State is in
-memstore scopes cap:<project>; the trace is a file at $CAP_TRACE (default
-~/.cap/trace.log). The store is $MEMSTORE_DB, else ~/.memstore/memory.db. Set
-$CAP_FS_BIN to name the fs binary.
-The service is $CAP_SERVICE_LABEL (default home-manager.cap); $CAP_LAUNCHCTL
-names launchctl.
-`)
+	return fi.Mode()&os.ModeCharDevice != 0
 }
