@@ -2,7 +2,7 @@ module github.com/IanLuo/cap
 
 go 1.27
 
-require github.com/IanLuo/memstore v0.0.0-20261019011342-42aa8a7dc357
+require github.com/IanLuo/memstore v0.0.0-20261127143936-6fe5c994c042
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
