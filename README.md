@@ -18,17 +18,21 @@ With no arguments, cap talks one line at a time. End with `/quit`, or Ctrl-D.
 cap decides from the words:
 
 - A statement is stored. `the deploy key lives in 1Password`
-- A question is answered from the store. A question mark, or a line that starts with a question word (`where does the deploy key live`), or `tell me` / `remind me`.
-- One or two words are a lookup. `deploy key`
+- A question is answered from the store. A question mark, a leading question word, `tell me` / `remind me`, or a request (`help me…`, `look up…`, `I wonder…`).
+- Three words or fewer are a lookup. `deploy key` / `deploy key path`
 - `hello`, `thanks`, and `help` are conversation. Nothing is written.
 
-`cap remember …` and `cap ask …` force the choice. A leading `remember`, `note`, `save`, or `don't forget` is taken off before the fact is stored, so the row holds the fact.
+`cap remember …` and `cap ask …` force the choice. A leading instructional phrase (`remember that…`, `note:…`, `don't forget…`, `save:…`) is taken off before the fact is stored. Bare `note the…` / `save the…` keep those words.
 
 Saying the same fact again does not write a second row.
 
 A question searches the whole file, so a row written by the memstore CLI is an answer too. A row cap writes is kind `note`, origin `cap`, in scope `cap` unless you name another scope. `cap recent` lists that scope.
 
-cap drops the question-shaped words first (`where`, `does`, `the`) and searches with what remains. memstore matches any shared stem; cap then keeps a row only when that row covers the question's words — all of them when there are one or two, a majority when there are more. `live` covers `lives`. A question that only shares `key` with some other key is a miss.
+cap drops the question-shaped words first (`where`, `does`, `the`) and searches with what remains. memstore matches any shared stem; cap then keeps a row only when that row covers every content word. `live` covers `lives`. A question that only shares some of its words with a row is a miss.
+
+## Migrating from the board watcher
+
+The `cap remember --project --kind` / `cap recall --project` verbs are gone. Talk to cap instead (`cap "…"`, `cap ask`, `cap remember`). Update any house rules or skills that still cite the old verbs (`~/.claude/CLAUDE.md`, `skills/cap/SKILL.md`). Rows those verbs wrote (`cap.decision`, `cap.note`, …) remain searchable. Board-era `knowledge` recipes and the old machine kinds are not said back. The home-manager `cap watch` module is removed with the watcher.
 
 A follow-up with nothing to search for, such as `where is it?`, uses the memory the previous turn just touched. That history lives in the process. cap does not store the conversation.
 

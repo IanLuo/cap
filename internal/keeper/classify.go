@@ -32,12 +32,11 @@ func (i Intent) String() string {
 
 // Classify decides what an utterance is.
 //
-// A trailing question mark, a leading question word, or "tell me" / "remind
-// me" is a question. A leading "remember", "note", "save", or "don't forget"
-// is a memory, as is any other sentence of three or more words. One or two
-// words are a lookup: storing "deploy key" would keep a fragment, and searching
-// it is the useful reading. A greeting, thanks, or help, and nothing else, is
-// chat: it is not worth a row.
+// A trailing question mark, a leading question word, a request verb ("help
+// me…", "look up…"), or "tell me" / "remind me" is a question. A leading
+// instructional remember-phrase is a memory, as is any other sentence of four
+// or more words. Three words or fewer are a lookup: storing "deploy key path"
+// would keep a fragment. A greeting, alone or as the first word, is chat.
 func Classify(text string) Intent {
 	text = tidy(text)
 	if text == "" {
@@ -53,6 +52,9 @@ func Classify(text string) Intent {
 	}
 	fields := strings.Fields(folded)
 	first := strings.Trim(fields[0], "?.!")
+	if greetings[first] {
+		return IntentChat
+	}
 	if questionWords[first] {
 		return IntentAsk
 	}
@@ -62,13 +64,32 @@ func Classify(text string) Intent {
 	if strings.HasPrefix(folded, "tell me ") || strings.HasPrefix(folded, "remind me ") {
 		return IntentAsk
 	}
+	if requestAsk(folded, fields) {
+		return IntentAsk
+	}
 	if _, ok := stripRemember(text); ok {
 		return IntentRemember
 	}
-	if len(fields) <= 2 {
+	// Three words or fewer are a lookup. "deploy key path" is a fragment;
+	// storing it would pollute search. A full sentence is usually longer.
+	if len(fields) <= 3 {
 		return IntentAsk
 	}
 	return IntentRemember
+}
+
+// requestAsk reports a line that is asking for help or a lookup without a
+// question mark: "help me find…", "please look up…", "I wonder where…".
+func requestAsk(folded string, fields []string) bool {
+	if strings.HasPrefix(folded, "i wonder ") || strings.HasPrefix(folded, "i'm wondering ") ||
+		strings.HasPrefix(folded, "im wondering ") {
+		return true
+	}
+	first := strings.Trim(fields[0], "?.!")
+	if first == "please" && len(fields) > 1 {
+		first = strings.Trim(fields[1], "?.!")
+	}
+	return requestVerbs[first]
 }
 
 // stripRemember removes one leading remember-phrase and reports whether it
@@ -145,7 +166,9 @@ func contentWords(text string) []string {
 }
 
 // rememberPrefixes are matched longest first. Each is ASCII, so its byte
-// length is the cut point in the original tidied string.
+// length is the cut point in the original tidied string. Bare "note " and
+// "save " are not here: "note the time" and "save the whales" are ordinary
+// sentences, not instructions. The colon and "that" forms stay.
 var rememberPrefixes = []string{
 	"please remember that ",
 	"please remember ",
@@ -163,13 +186,11 @@ var rememberPrefixes = []string{
 	"note that ",
 	"note: ",
 	"note:",
-	"note ",
 	"save this: ",
 	"save this:",
 	"save that ",
 	"save: ",
 	"save:",
-	"save ",
 }
 
 var chatPhrases = map[string]bool{
@@ -179,6 +200,18 @@ var chatPhrases = map[string]bool{
 	"help": true,
 	"ok":   true, "okay": true,
 	"yes": true, "no": true, "nope": true, "yep": true, "sure": true, "cool": true,
+}
+
+var greetings = map[string]bool{
+	"hi": true, "hello": true, "hey": true, "hiya": true, "yo": true,
+	"thanks": true, "thank": true, "thx": true,
+	"bye": true, "goodbye": true,
+}
+
+var requestVerbs = map[string]bool{
+	"help": true, "look": true, "find": true, "show": true, "search": true,
+	"explain": true, "describe": true, "list": true, "check": true,
+	"get": true, "give": true, "fetch": true, "lookup": true,
 }
 
 var questionWords = map[string]bool{

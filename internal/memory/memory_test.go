@@ -49,6 +49,12 @@ func TestSearchFindsAStemAndSkipsClosedAndMachineRows(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put decision: %v", err)
 	}
+	if _, err := s.db.Put(&memstore.Memory{
+		Kind: "knowledge", Scope: "cap:cap", Title: "dispatch",
+		Text: "cap.dispatch: fs dispatch --project {project} --task {task}", Origin: "native",
+	}); err != nil {
+		t.Fatalf("put knowledge: %v", err)
+	}
 
 	hits, err := s.Search("deploy key live", 5)
 	if err != nil {
@@ -58,7 +64,7 @@ func TestSearchFindsAStemAndSkipsClosedAndMachineRows(t *testing.T) {
 		t.Fatalf("hits = %d, want the note and the decision: %+v", len(hits), hits)
 	}
 	for _, h := range hits {
-		if h.Kind == "cap.act" || h.Closed || h.Text == "the deploy key lives in a drawer" {
+		if h.Kind == "cap.act" || h.Kind == "knowledge" || h.Closed || h.Text == "the deploy key lives in a drawer" {
 			t.Fatalf("search returned a row it should leave out: %+v", h)
 		}
 	}
