@@ -255,6 +255,7 @@ var stopwords = map[string]bool{
 	"help": true, "look": true, "find": true, "show": true, "search": true,
 	"explain": true, "describe": true, "list": true, "check": true,
 	"get": true, "give": true, "fetch": true, "lookup": true, "up": true,
+	"wonder": true, "wondering": true,
 	"can": true, "could": true, "should": true, "would": true, "will": true,
 	"have": true, "has": true, "had": true,
 	"not": true, "no": true, "there": true, "here": true,
