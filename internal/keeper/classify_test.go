@@ -1,6 +1,9 @@
 package keeper
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestClassify(t *testing.T) {
 	cases := []struct {
@@ -49,6 +52,23 @@ func TestClassify(t *testing.T) {
 				t.Fatalf("Classify(%q) = %s, want %s", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+func TestAskContentWordsStripLeadingRequestOnly(t *testing.T) {
+	cases := map[string]string{
+		"help me find the gate code":      "gate code",
+		"look up the gate code":           "gate code",
+		"I wonder where the gate code is": "gate code",
+		"when is the show?":               "show",
+		"where is the check book?":        "check book",
+		"the gate code":                   "gate code",
+	}
+	for in, want := range cases {
+		got := strings.Join(askContentWords(in), " ")
+		if got != want {
+			t.Errorf("askContentWords(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

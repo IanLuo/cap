@@ -119,6 +119,42 @@ func TestRequestShapedQuestionsFindStoredFacts(t *testing.T) {
 	}
 }
 
+func TestRequestWordAsSubjectIsSearchable(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "the show is at eight pm tonight", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(ctx, "when is the show?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Answer, "the show is at eight pm tonight") {
+		t.Fatalf("answer = %q; show as a subject was dropped from the query", got.Answer)
+	}
+}
+
+func TestRequestWordAsSubjectDoesNotWiden(t *testing.T) {
+	k, store := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := store.Put("cap", "club", "the book club meets on tuesday"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put("cap", "check", "the check book is in the drawer"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(ctx, "where is the check book?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.Answer, "the check book is in the drawer") {
+		t.Fatalf("answer = %q; expected the check-book row", got.Answer)
+	}
+	if strings.Contains(got.Answer, "book club") {
+		t.Fatalf("answer = %q; dropping check widened the query to both book rows", got.Answer)
+	}
+}
+
 func TestBareNoteIsNotStripped(t *testing.T) {
 	k, _ := newKeeper(t, "")
 	got, err := k.Turn(context.Background(), "note the time of the meeting today", keeper.IntentAuto, nil)

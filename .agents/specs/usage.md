@@ -47,7 +47,7 @@ Type: spec · Owner: cap · Area: what a stored row is, and how a sentence or a 
 1. Tidy whitespace and straighten a curly apostrophe.
 2. Classify, unless `ask` or `remember` already forced the side. A question, a one- or two-word lookup, or a greeting writes nothing.
 3. A statement: strip one leading remember-phrase, and if the same folded text is already in the top 50 search hits, say so and write nothing. Otherwise append one note.
-4. A question: drop the question-shaped and request-shaped words (`where`, `help`, `find`, `look`, `up`, `wonder`, …), search the whole file, and keep only rows that cover every remaining content word — so `help me find the gate code` searches `gate code`. No rows: say there is no memory. Rows and a model: phrase them. Rows and no model, or a model error: print the rows.
+4. A question: strip a leading request frame (`help me find…`, `look up…`, `I wonder…`) when present, drop the other question-shaped words, search the whole file, and keep only rows that cover every remaining content word — so `help me find the gate code` searches `gate code`, while `when is the show?` still searches `show`. No rows: say there is no memory. Rows and a model: phrase them. Rows and no model, or a model error: print the rows.
 
 **Primary flow — working history**
 
