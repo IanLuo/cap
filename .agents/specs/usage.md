@@ -1,8 +1,7 @@
-<!-- specs:locked:04047de 2026-12-06 type=spec -->
+<!-- specs:locked:a5f14e7 2026-12-06 type=spec -->
 
 ## Link contract
-
-- **upstream** (this doc relies on): spec.md
+- **upstream** (this doc relies on): .agents/specs/spec.md
 - **referrers** (must cite this when they change): AGENTS.md, README.md
 
 # cap usage
