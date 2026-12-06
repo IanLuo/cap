@@ -101,6 +101,7 @@ func TestRequestShapedQuestionsFindStoredFacts(t *testing.T) {
 		"show me the gate code",
 		"find the gate code",
 		"search for the gate code",
+		"I wonder where the gate code is",
 	}
 	for _, q := range cases {
 		t.Run(q, func(t *testing.T) {

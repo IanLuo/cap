@@ -52,7 +52,7 @@ This document is the contract. It replaces the previous one. The program stores 
 ## Acceptance criteria
 
 - **AC1 · Tell, then ask.** Given a statement and a later question that shares its words, the answer contains the stored text. Proven by `TestTellThenAsk` and `TestCLITellThenAsk`.
-- **AC2 · A miss invents nothing.** Given a question no row covers, the answer says there is no memory, no row is written, and the model is not called. Every content word must be covered: `where is the zircon key?` does not answer with a different key, and `where does the deploy key live?` does not answer from a row that only shares `live` and `key`. Proven by `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, and `TestPronounWithNoHistoryIsAMiss`.
+- **AC2 · A miss invents nothing.** Given a question no row covers, the answer says there is no memory, no row is written, and the model is not called. Every content word must be covered after request-shaped words are dropped: `where is the zircon key?` does not answer with a different key; `where does the deploy key live?` does not answer from a row that only shares `live` and `key`; and `help me find the gate code` / `I wonder where the gate code is` still find a stored gate-code fact. Proven by `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, `TestRequestShapedQuestionsFindStoredFacts`, and `TestPronounWithNoHistoryIsAMiss`.
 - **AC3 · A greeting is not a memory.** Given `hello`, no row is written. Proven by `TestGreetingStoresNothing`.
 - **AC4 · No key means the stored text.** Given no key, the answer cites the row (`note #<id>`) and no client is built. `--no-model` does the same when a key is present. Proven by `TestTellThenAsk`, `TestNoModelBuildsNoClient`, `TestCLINoModelDoesNotComplain`.
 - **AC5 · The model phrases, and only phrases.** Given hits and a model, the reply is the model's text and the request contains the memory and the question. Given a model error, the reply is the stored text and the turn still succeeds. Given a statement, the model is not called. Proven by `TestModelPhrasesHits`, `TestModelErrorFallsBack`, `TestModelIsNotCalledWhenRemembering`.
@@ -114,7 +114,7 @@ Dedupe compares the folded text with the top 50 search hits. It is not a unique 
 | requirement | proven by |
 |---|---|
 | AC1 tell then ask | `go test ./internal/keeper/ -run TestTellThenAsk` and `./cmd/cap/ -run TestCLITellThenAsk` |
-| AC2 a miss invents nothing | `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, `TestPronounWithNoHistoryIsAMiss` |
+| AC2 a miss invents nothing | `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, `TestRequestShapedQuestionsFindStoredFacts`, `TestPronounWithNoHistoryIsAMiss` |
 | AC3 a greeting stores nothing | `TestGreetingStoresNothing` |
 | AC4 no key means the stored text | `TestTellThenAsk`, `TestNoModelBuildsNoClient`, `TestCLINoModelDoesNotComplain` |
 | AC5 the model only phrases | `TestModelPhrasesHits`, `TestModelErrorFallsBack`, `TestModelIsNotCalledWhenRemembering` |
