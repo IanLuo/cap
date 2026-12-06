@@ -1,4 +1,4 @@
-<!-- specs:contract:2026-12-05 type=spec -->
+<!-- specs:locked:PENDING 2026-12-06 type=spec -->
 
 ## Link contract
 
@@ -52,17 +52,17 @@ This document is the contract. It replaces the previous one. The program stores 
 ## Acceptance criteria
 
 - **AC1 · Tell, then ask.** Given a statement and a later question that shares its words, the answer contains the stored text. Proven by `TestTellThenAsk` and `TestCLITellThenAsk`.
-- **AC2 · A miss invents nothing.** Given a question no row covers, the answer says there is no memory, no row is written, and the model is not called. One shared word is not coverage when the question has two content words: `where is the zircon key?` does not answer with a different key. Proven by `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, and `TestPronounWithNoHistoryIsAMiss`.
+- **AC2 · A miss invents nothing.** Given a question no row covers, the answer says there is no memory, no row is written, and the model is not called. Every content word must be covered: `where is the zircon key?` does not answer with a different key, and `where does the deploy key live?` does not answer from a row that only shares `live` and `key`. Proven by `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, and `TestPronounWithNoHistoryIsAMiss`.
 - **AC3 · A greeting is not a memory.** Given `hello`, no row is written. Proven by `TestGreetingStoresNothing`.
 - **AC4 · No key means the stored text.** Given no key, the answer cites the row (`note #<id>`) and no client is built. `--no-model` does the same when a key is present. Proven by `TestTellThenAsk`, `TestNoModelBuildsNoClient`, `TestCLINoModelDoesNotComplain`.
 - **AC5 · The model phrases, and only phrases.** Given hits and a model, the reply is the model's text and the request contains the memory and the question. Given a model error, the reply is the stored text and the turn still succeeds. Given a statement, the model is not called. Proven by `TestModelPhrasesHits`, `TestModelErrorFallsBack`, `TestModelIsNotCalledWhenRemembering`.
 - **AC6 · The key stays out of the store and the error.** The request sends it as the `Authorization` header and not in the body. An error does not contain it. A redirect is refused. Proven by `TestClientSendsOpenAIChatCompletion`, `TestClientOmitsTheKeyFromErrors`, `TestClientRefusesARedirect`.
 - **AC7 · One row for one fact.** Given the same fact twice, including once under a remember-phrase, one row exists and the second reply names the first id. Proven by `TestDuplicateStatement`.
 - **AC8 · Scope limits writes, not questions.** A question returns a row from another scope. A write lands in the keeper's scope. Proven by `TestQuestionSearchesEveryScope`, `TestWritesLandInTheKeeperScope`, `TestCLIScopeFromEnv`.
-- **AC9 · Retired rows are not answers.** A closed row is not returned. A machine row of kind `cap.act`, `cap.action`, `cap.claim`, `cap.cursor`, or `cap.round` is not returned. Another kind, such as `decision`, is. Proven by `TestSearchFindsAStemAndSkipsClosedAndMachineRows`.
-- **AC10 · Fail closed.** An unreadable store, or a key with a base that is not an http URL, exits non-zero and writes nothing. Proven by `TestUnreadableStoreFailsClosed`, `TestCLIBadStore`, `TestCLIBadModelConfigFailsBeforeAWrite`.
-- **AC11 · The instruction is not the fact.** `note: the meeting is at noon` is stored as `the meeting is at noon`. `remember that` with nothing after it stores nothing. Proven by `TestRememberPrefixStripped`, `TestEmptyRememberAsksWhat`.
-- **AC12 · Short lines are lookups.** One or two words ask. `cap ask` on a longer line also asks and writes nothing. Proven by `TestClassify`, `TestCLIAskForcesALookup`.
+- **AC9 · Retired rows are not answers.** A closed row is not returned. A machine row of kind `cap.act`, `cap.action`, `cap.claim`, `cap.cursor`, `cap.round`, or `knowledge` is not returned. Another kind, such as `decision`, is. Proven by `TestSearchFindsAStemAndSkipsClosedAndMachineRows`.
+- **AC10 · Fail closed.** An unreadable store, or a key with a base that is not an http URL, exits non-zero, writes nothing, and does not create the store file. Proven by `TestUnreadableStoreFailsClosed`, `TestCLIBadStore`, `TestCLIBadModelConfigFailsBeforeAWrite`.
+- **AC11 · The instruction is not the fact.** `note: the meeting is at noon` is stored as `the meeting is at noon`. Bare `note the time…` keeps the word `note`. `remember that` with nothing after it stores nothing. Proven by `TestRememberPrefixStripped`, `TestBareNoteIsNotStripped`, `TestEmptyRememberAsksWhat`.
+- **AC12 · Short lines and requests are lookups.** Three words or fewer ask. A request verb (`help me…`, `look up…`, `I wonder…`) asks. `cap ask` on a longer line also asks and writes nothing. Proven by `TestClassify`, `TestRequestShapedLinesAsk`, `TestCLIAskForcesALookup`.
 
 ## KPIs & failure signal
 
@@ -113,7 +113,7 @@ Dedupe compares the folded text with the top 50 search hits. It is not a unique 
 | requirement | proven by |
 |---|---|
 | AC1 tell then ask | `go test ./internal/keeper/ -run TestTellThenAsk` and `./cmd/cap/ -run TestCLITellThenAsk` |
-| AC2 a miss invents nothing | `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestPronounWithNoHistoryIsAMiss` |
+| AC2 a miss invents nothing | `TestNoMemoryDoesNotInvent`, `TestASharedWordIsNotEnough`, `TestMajorityOfStemsIsNotEnough`, `TestPronounWithNoHistoryIsAMiss` |
 | AC3 a greeting stores nothing | `TestGreetingStoresNothing` |
 | AC4 no key means the stored text | `TestTellThenAsk`, `TestNoModelBuildsNoClient`, `TestCLINoModelDoesNotComplain` |
 | AC5 the model only phrases | `TestModelPhrasesHits`, `TestModelErrorFallsBack`, `TestModelIsNotCalledWhenRemembering` |
@@ -122,8 +122,8 @@ Dedupe compares the folded text with the top 50 search hits. It is not a unique 
 | AC8 scope | `TestQuestionSearchesEveryScope`, `TestWritesLandInTheKeeperScope` |
 | AC9 retired rows | `TestSearchFindsAStemAndSkipsClosedAndMachineRows` |
 | AC10 fail closed | `TestUnreadableStoreFailsClosed`, `TestCLIBadStore`, `TestCLIBadModelConfigFailsBeforeAWrite` |
-| AC11 the instruction is not the fact | `TestRememberPrefixStripped`, `TestEmptyRememberAsksWhat` |
-| AC12 short lines are lookups | `TestClassify`, `TestCLIAskForcesALookup` |
+| AC11 the instruction is not the fact | `TestRememberPrefixStripped`, `TestBareNoteIsNotStripped`, `TestEmptyRememberAsksWhat` |
+| AC12 short lines and requests are lookups | `TestClassify`, `TestRequestShapedLinesAsk`, `TestCLIAskForcesALookup` |
 | format, vet, tests | `gofmt -l cmd internal` is empty; `go vet ./...`; `go test ./... -count=1` |
 
 Run from a `nix develop` shell, or any Go 1.27 with the vendored tree.

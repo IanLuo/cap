@@ -24,10 +24,6 @@ const (
 	// second row would be written. Fifty is a person's working set, not a
 	// guarantee.
 	dedupeWindow = 50
-
-	// historyTurns is how much of this process's conversation is repeated to
-	// the model. It is not stored.
-	historyTurns = 6
 )
 
 // Store is the memory seam. *memory.Store is the implementation.
@@ -186,25 +182,23 @@ func (k *Keeper) ask(ctx context.Context, text string, prior []Exchange) (Outcom
 	return out, nil
 }
 
-// relevant keeps hits that cover the query words. One or two words must all
-// be covered. More than that, a majority. "live" covers "lives".
+// relevant keeps hits that cover every query word. A majority was tried and
+// answered "where does the deploy key live?" with a row that only shared
+// "live" and "key". "live" covers "lives".
 func relevant(hits []memory.Item, words []string) []memory.Item {
 	if len(words) == 0 || len(hits) == 0 {
 		return hits
 	}
-	need := len(words)
-	if len(words) > 2 {
-		need = (len(words) + 1) / 2
-	}
 	var out []memory.Item
 	for _, h := range hits {
-		n := 0
+		ok := true
 		for _, w := range words {
-			if covers(h.Text+" "+h.Title, w) {
-				n++
+			if !covers(h.Text+" "+h.Title, w) {
+				ok = false
+				break
 			}
 		}
-		if n >= need {
+		if ok {
 			out = append(out, h)
 		}
 	}
@@ -237,26 +231,16 @@ func (k *Keeper) queryFor(text string, prior []Exchange) string {
 	return strings.Join(words, " ")
 }
 
-func (k *Keeper) messages(question string, hits []memory.Item, prior []Exchange) []llm.Message {
+func (k *Keeper) messages(question string, hits []memory.Item, _ []Exchange) []llm.Message {
+	// Only the current question and the retrieved rows go to the model. Prior
+	// turns stay in-process for follow-up search ("where is it?"); sending
+	// them would upload secrets from earlier remembers on every later ask.
 	msgs := []llm.Message{{
 		Role: "system",
-		Content: "You are cap, a memory keeper. Answer the question using only the memories in the latest user message. " +
+		Content: "You are cap, a memory keeper. Answer the question using only the memories below. " +
 			"If they do not contain the answer, say you do not have a memory about that. " +
 			"Do not add facts of your own. Write a short answer in plain sentences. You may mention a memory's id.",
 	}}
-	hist := prior
-	if len(hist) > historyTurns {
-		hist = hist[len(hist)-historyTurns:]
-	}
-	for _, ex := range hist {
-		if strings.TrimSpace(ex.User) == "" {
-			continue
-		}
-		msgs = append(msgs, llm.Message{Role: "user", Content: ex.User})
-		if strings.TrimSpace(ex.Answer) != "" {
-			msgs = append(msgs, llm.Message{Role: "assistant", Content: ex.Answer})
-		}
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Question: %s\n\nMemories:\n", question)
 	for _, it := range hits {

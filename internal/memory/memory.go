@@ -159,7 +159,10 @@ func speakable(m memstore.Memory) bool {
 		return false
 	}
 	switch m.Kind {
-	case "cap.act", "cap.action", "cap.claim", "cap.cursor", "cap.round":
+	case "cap.act", "cap.action", "cap.claim", "cap.cursor", "cap.round",
+		// Board-era dispatch recipes. Saying them back would answer a person
+		// with a launcher command from the shared file.
+		"knowledge":
 		return false
 	default:
 		return true

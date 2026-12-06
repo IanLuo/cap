@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,6 +135,9 @@ func TestCLIBadModelConfigFailsBeforeAWrite(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Remembered") {
 		t.Fatal("a bad model config still stored the fact")
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatalf("store file was created before the model config failed: err %v", err)
 	}
 }
 

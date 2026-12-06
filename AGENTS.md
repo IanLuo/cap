@@ -27,9 +27,9 @@ Tests open a temporary memstore file. They need no network and they never touch 
 - **An answer comes from rows.** The model, when configured, only phrases memories `Search` already returned. An empty search does not call the model. A model error prints those memories and still exits 0.
 - **A missing key is the normal offline path.** No key, no client, no network. The key is an environment variable, sent only as the `Authorization` header, never written to the store, and a redirect is refused.
 - **Writes are notes.** A spoken memory is kind `note`, origin `cap`, in the configured scope. Content is immutable: a repeat of the same text (folded) is the existing row, and a changed fact is a new row. cap does not close, forget, or edit.
-- **Questions read the whole file.** Scope limits `cap recent` and new writes, not search. Closed rows, and the old machine kinds `cap.act`, `cap.action`, `cap.claim`, `cap.cursor`, and `cap.round`, are not said back.
-- **The conversation is not stored.** A few prior turns stay in the process so `where is it?` can search. Nothing else is written for a turn that does not remember.
-- **Fail closed.** An unreadable store, or a key whose API base is not a URL, exits 1 and writes nothing. There is no fallback file and no retry.
+- **Questions read the whole file.** Scope limits `cap recent` and new writes, not search. Closed rows, board-era `knowledge`, and the old machine kinds `cap.act`, `cap.action`, `cap.claim`, `cap.cursor`, and `cap.round`, are not said back. An answer covers every content word of the question.
+- **The conversation is not stored.** A few prior turns stay in the process so `where is it?` can search. The model sees only the current question and the retrieved rows.
+- **Fail closed.** An unreadable store, or a key whose API base is not a URL, exits 1, writes nothing, and does not create the store file. There is no fallback file and no retry.
 
 ## Architecture
 

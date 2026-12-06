@@ -59,6 +59,70 @@ func TestASharedWordIsNotEnough(t *testing.T) {
 	}
 }
 
+func TestMajorityOfStemsIsNotEnough(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "I live near the spare key always", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.Turn(ctx, "where does the deploy key live?", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "I don't have a memory about that." {
+		t.Fatalf("answer = %q; live+key alone must not answer a deploy-key question", got.Answer)
+	}
+}
+
+func TestRequestShapedLinesAsk(t *testing.T) {
+	k, store := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "help me find the deploy key", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Intent != keeper.IntentAsk || got.Saved {
+		t.Fatalf("outcome = %+v", got)
+	}
+	items, err := store.Recent("", 10)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("items = %+v err %v", items, err)
+	}
+}
+
+func TestBareNoteIsNotStripped(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	got, err := k.Turn(context.Background(), "note the time of the meeting today", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Saved || got.Item.Text != "note the time of the meeting today" {
+		t.Fatalf("stored %q saved %v", got.Item.Text, got.Saved)
+	}
+}
+
+func TestModelDoesNotReceivePriorTurns(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	saved, err := k.Turn(ctx, "the secret token is hunter2 forever", keeper.IntentAuto, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &scripted{reply: "The deploy key is in 1Password."}
+	k.Model = model
+	if _, err := k.Turn(ctx, "the deploy key lives in 1Password vault", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	prior := []keeper.Exchange{{User: "the secret token is hunter2 forever", Answer: saved.Answer, Items: saved.Items}}
+	if _, err := k.Turn(ctx, "where does the deploy key live?", keeper.IntentAuto, prior); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range model.last {
+		if strings.Contains(m.Content, "hunter2") {
+			t.Fatalf("prior secret reached the model: %+v", model.last)
+		}
+	}
+}
+
 func TestNoMemoryDoesNotInvent(t *testing.T) {
 	k, store := newKeeper(t, "")
 	model := &scripted{reply: "The zircon key is under the mat."}

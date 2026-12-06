@@ -24,13 +24,22 @@ func TestClassify(t *testing.T) {
 		{"tell me about the deploy key", IntentAsk},
 		{"remind me about the gate", IntentAsk},
 		{"deploy key", IntentAsk},
-		{"hi there", IntentAsk},
+		{"hi there", IntentChat},
+		{"hi there friend", IntentChat},
+		{"help me find the deploy key", IntentAsk},
+		{"please look up the deploy key", IntentAsk},
+		{"I wonder where the key is", IntentAsk},
+		{"look up the spare key location", IntentAsk},
+		{"deploy key path", IntentAsk},
+		{"deploy key", IntentAsk},
 
 		{"the deploy key lives in 1Password", IntentRemember},
 		{"I prefer dark mode", IntentRemember},
 		{"have a copy in the safe", IntentRemember},
 		{"remember that the gate code is 4412", IntentRemember},
 		{"note: the meeting is at noon", IntentRemember},
+		{"note the time of the meeting today", IntentRemember},
+		{"save the whales for next year", IntentRemember},
 		{"don't forget the spare key is in the drawer", IntentRemember},
 		{"please remember that the build uses nix", IntentRemember},
 	}
@@ -51,8 +60,10 @@ func TestStripRememberKeepsTheFact(t *testing.T) {
 		"note: the meeting is at noon":                "the meeting is at noon",
 		"note:the meeting is at noon":                 "the meeting is at noon",
 		"don't forget the spare key is in the drawer": "the spare key is in the drawer",
-		"save the key is in the drawer":               "the key is in the drawer",
+		"save: the key is in the drawer":              "the key is in the drawer",
 		"the key is in the drawer":                    "the key is in the drawer",
+		"note the time of the meeting":                "note the time of the meeting",
+		"save the whales for later":                   "save the whales for later",
 	}
 	for in, want := range cases {
 		got, _ := stripRemember(in)
@@ -62,5 +73,11 @@ func TestStripRememberKeepsTheFact(t *testing.T) {
 	}
 	if _, ok := stripRemember("the key is in the drawer"); ok {
 		t.Fatal("a plain statement was read as a remember-phrase")
+	}
+	if _, ok := stripRemember("note the time of the meeting"); ok {
+		t.Fatal("bare note was stripped; only note: / note that should strip")
+	}
+	if _, ok := stripRemember("save the whales for later"); ok {
+		t.Fatal("bare save was stripped; only save: / save that should strip")
 	}
 }

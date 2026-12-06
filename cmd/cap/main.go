@@ -41,9 +41,9 @@ and a question is answered from what that file holds.
   cap remember <words>        store something
   cap recent                  list what this scope holds
 
-A statement is stored. A question — a question mark, or a leading question
-word — is answered from the store. One or two words are a lookup. hi, thanks,
-and help are neither, and nothing is written.
+A statement is stored. A question — a question mark, a leading question word,
+or a request (help me…, look up…) — is answered from the store. Three words
+or fewer are a lookup. hi, thanks, and help are neither, and nothing is written.
 
   --db PATH       store file (default $MEMSTORE_DB or ~/.memstore/memory.db)
   --scope NAME    where new memories are written (default cap, or $CAP_SCOPE)
@@ -91,6 +91,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string)
 		return 2
 	}
 
+	// Validate the model config before opening the store. A bad base URL must
+	// not create an empty memory file on the way to exit 1.
+	model, modelName, err := buildModel(o, env)
+	if err != nil {
+		fmt.Fprintf(stderr, "cap: %v\n", err)
+		return 1
+	}
+
 	store, err := memory.Open(o.db)
 	if err != nil {
 		fmt.Fprintf(stderr, "cap: %v\n", err)
@@ -98,11 +106,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string)
 	}
 	defer store.Close()
 
-	model, modelName, err := buildModel(o, env)
-	if err != nil {
-		fmt.Fprintf(stderr, "cap: %v\n", err)
-		return 1
-	}
 	k := &keeper.Keeper{
 		Store: store,
 		Model: model,
