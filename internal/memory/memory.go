@@ -13,9 +13,22 @@ import (
 )
 
 const (
-	// KindNote is the kind of a memory a person told cap. Rows other tools
-	// wrote, under other kinds, are still answers: cap reads the whole file.
-	KindNote = "note"
+	// KindSpokenNote is the kind of a memory a person told cap in a turn.
+	// Rows other tools wrote, under other kinds, are still answers: cap reads
+	// the whole file.
+	KindSpokenNote = "note"
+
+	// The working-history kinds, declared in .agents/specs/usage.md. Adding
+	// one is a declaration in that doc, then a line here; a kind that falls
+	// out of use is retired in the doc, never deleted, so its old rows still
+	// read.
+	KindSession  = "cap.session"
+	KindNote     = "cap.note"
+	KindDecision = "cap.decision"
+	KindJudgment = "cap.judgment"
+	KindRule     = "cap.rule"
+	KindTodo     = "cap.todo"
+	KindQuestion = "cap.question"
 
 	// Origin is the provenance stamped on rows cap writes.
 	Origin = "cap"
@@ -24,6 +37,11 @@ const (
 	// A question is not limited to it.
 	DefaultScope = "cap"
 )
+
+// MemoryKinds is the registry of working-history kinds.
+var MemoryKinds = []string{
+	KindSession, KindNote, KindDecision, KindJudgment, KindRule, KindTodo, KindQuestion,
+}
 
 // Item is one memory as cap says it back. Closed rows are history and are not
 // returned: a closed row was retired in the store, and saying it would answer
@@ -89,7 +107,7 @@ func (s *Store) Put(scope, title, text string) (Item, error) {
 		return Item{}, fmt.Errorf("put: empty title")
 	}
 	id, err := s.db.Put(&memstore.Memory{
-		Kind:   KindNote,
+		Kind:   KindSpokenNote,
 		Scope:  scope,
 		Title:  title,
 		Text:   text,
@@ -98,7 +116,7 @@ func (s *Store) Put(scope, title, text string) (Item, error) {
 	if err != nil {
 		return Item{}, fmt.Errorf("put: %w", err)
 	}
-	return Item{ID: id, Kind: KindNote, Scope: scope, Title: title, Text: text}, nil
+	return Item{ID: id, Kind: KindSpokenNote, Scope: scope, Title: title, Text: text}, nil
 }
 
 // Search returns up to k speakable memories matching query, best first. No
@@ -158,15 +176,140 @@ func speakable(m memstore.Memory) bool {
 	if m.Status == "closed" || strings.TrimSpace(m.Text) == "" {
 		return false
 	}
-	switch m.Kind {
+	return !machineKind(m.Kind)
+}
+
+// machineKind reports a row whose text is a program's record, not a person's
+// fact. Recall hides these; a keeper answer never says one back.
+func machineKind(kind string) bool {
+	switch kind {
 	case "cap.act", "cap.action", "cap.claim", "cap.cursor", "cap.round",
 		// Board-era dispatch recipes. Saying them back would answer a person
 		// with a launcher command from the shared file.
 		"knowledge":
-		return false
-	default:
 		return true
+	default:
+		return false
 	}
+}
+
+// Scope is one project's working-history scope. A keeper note lands in the
+// plain configured scope (default cap); a working-history row lives under
+// cap:<project>.
+func Scope(project string) string { return "cap:" + project }
+
+// IsMemoryKind reports whether kind is in the working-history registry.
+func IsMemoryKind(kind string) bool {
+	for _, k := range MemoryKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateMemory returns the reason a working-history row is refused, or ""
+// when it is fine. The rules are usage.md's: a declared kind, one project,
+// text, and an aliases clause with at least one word — a row without one is
+// the row recall misses.
+func ValidateMemory(project, kind, text string) string {
+	if strings.TrimSpace(project) == "" {
+		return "no project"
+	}
+	if strings.ContainsAny(project, ": \t\n") {
+		return fmt.Sprintf("project must be one word with no colon, got %q", project)
+	}
+	if !IsMemoryKind(kind) {
+		return fmt.Sprintf("kind %q is not declared in .agents/specs/usage.md", kind)
+	}
+	if strings.TrimSpace(text) == "" {
+		return "empty text"
+	}
+	if !hasAlias(text) {
+		return "no aliases: the text ends with `aliases: a, b, c`"
+	}
+	return ""
+}
+
+// hasAlias reports whether the text carries an aliases clause with at least
+// one word. Position does not matter to the index, which covers the whole
+// text.
+func hasAlias(text string) bool {
+	i := strings.LastIndex(strings.ToLower(text), "aliases:")
+	if i < 0 {
+		return false
+	}
+	for _, part := range strings.Split(text[i+len("aliases:"):], ",") {
+		if strings.Trim(part, " .\t\n") != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Remember writes one working-history row: usage.md's rules are enforced here
+// so a row recall cannot find is refused at the write, not discovered later.
+func (s *Store) Remember(project, kind, title, text string) (int64, error) {
+	if why := ValidateMemory(project, kind, text); why != "" {
+		return 0, fmt.Errorf("remember: %s", why)
+	}
+	text = strings.TrimSpace(text)
+	if strings.TrimSpace(title) == "" {
+		title = firstSentence(text)
+	}
+	id, err := s.db.Put(&memstore.Memory{
+		Kind: kind, Scope: Scope(project), Title: title, Text: text, Origin: Origin,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("remember: %w", err)
+	}
+	return id, nil
+}
+
+// Recall reads a project's rows back by word. The search widens before it
+// filters: a lexical query returns the store's best k overall, so asking for
+// k*10 and keeping the project's rows avoids an empty answer on a busy store.
+// A closed row comes back because its superseded mark is part of the answer;
+// a machine record does not.
+func (s *Store) Recall(project, query string, k int) ([]Item, error) {
+	if strings.TrimSpace(project) == "" {
+		return nil, fmt.Errorf("recall: no project")
+	}
+	if strings.TrimSpace(query) == "" {
+		return nil, fmt.Errorf("recall: no words to search")
+	}
+	if k < 1 {
+		k = 5
+	}
+	mems, err := s.db.Search(query, k*10)
+	if err != nil {
+		return nil, fmt.Errorf("recall: %w", err)
+	}
+	scope := Scope(project)
+	out := make([]Item, 0, k)
+	for _, m := range mems {
+		if m.Scope != scope || machineKind(m.Kind) || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		out = append(out, itemFrom(m))
+		if len(out) == k {
+			break
+		}
+	}
+	return out, nil
+}
+
+// firstSentence is the default title: the text's first sentence, twelve words
+// at most. A missing title is accepted, not rejected.
+func firstSentence(text string) string {
+	if i := strings.Index(text, ". "); i > 0 {
+		text = text[:i]
+	}
+	words := strings.Fields(text)
+	if len(words) > 12 {
+		words = words[:12]
+	}
+	return strings.Join(words, " ")
 }
 
 func itemFrom(m memstore.Memory) Item {

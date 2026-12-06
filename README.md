@@ -26,13 +26,13 @@ cap decides from the words:
 
 Saying the same fact again does not write a second row.
 
-A question searches the whole file, so a row written by the memstore CLI is an answer too. A row cap writes is kind `note`, origin `cap`, in scope `cap` unless you name another scope. `cap recent` lists that scope.
+A question searches the whole file, so a row written by the memstore CLI is an answer too. A keeper row cap writes is kind `note`, origin `cap`, in scope `cap` unless you name another scope. `cap recent` lists that scope. A working-history row is a declared kind in `cap:<project>`, written by `cap remember --project P --kind K` and read by `cap recall --project P`; the kinds and their rules are in `.agents/specs/usage.md`.
 
 cap drops the question-shaped words first (`where`, `does`, `the`) and searches with what remains. memstore matches any shared stem; cap then keeps a row only when that row covers every content word. `live` covers `lives`. A question that only shares some of its words with a row is a miss.
 
-## Migrating from the board watcher
+## Working history
 
-The `cap remember --project --kind` / `cap recall --project` verbs are gone. Talk to cap instead (`cap "…"`, `cap ask`, `cap remember`). Update any house rules or skills that still cite the old verbs (`~/.claude/CLAUDE.md`, `skills/cap/SKILL.md`). Rows those verbs wrote (`cap.decision`, `cap.note`, …) remain searchable. Board-era `knowledge` recipes and the old machine kinds are not said back. The home-manager `cap watch` module is removed with the watcher.
+`cap remember --project P --kind K <words>` writes one working-history row in `cap:<project>`, and `cap recall --project P <words>` reads it back by word. A plain `cap remember <words>` with no project or kind stays the keeper's note. Rows the old verbs wrote (`cap.decision`, `cap.note`, …) are searchable again. Board-era `knowledge` recipes and the old machine kinds are not said back. The home-manager `cap watch` module is removed with the watcher.
 
 A follow-up with nothing to search for, such as `where is it?`, uses the memory the previous turn just touched. That history lives in the process. cap does not store the conversation.
 
@@ -60,12 +60,19 @@ cap                         talk, one line at a time
 cap <words>                 say one thing
 cap ask <words>             look something up
 cap remember <words>        store something
+cap remember --project P --kind K <words>
+                            write one working-history row
+cap recall --project P <words>
+                            read a project's working history back
 cap recent                  list this scope
 cap help
 
 --db PATH    store file
 --scope NAME where new memories are written
---k N        how many memories an answer may use (default 5)
+--project P  working history: whose rows remember writes and recall reads
+--kind K     working history: a declared kind (.agents/specs/usage.md)
+--title T    working history: the row's title
+--k N        how many memories an answer or recall may return (default 5)
 --json       one JSON object per turn
 --model NAME
 --no-model

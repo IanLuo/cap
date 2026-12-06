@@ -29,7 +29,8 @@ This document is the contract. It replaces the previous one. The program stores 
 
 - **Talking.** `cap` with no arguments reads a line at a time. `cap <words>`, `cap ask <words>`, and `cap remember <words>` are one turn.
 - **A decision that does not need a model.** A statement is stored. A question is answered. One or two words are a lookup. A greeting stores nothing. The rules are `Classify`, and they are the same with or without a key.
-- **memstore as the file.** Reads and writes go through the memstore library. Search is the store's lexical search. A question looks at every scope. A write lands in the configured scope, default `cap`, as kind `note`, origin `cap`.
+- **memstore as the file.** Reads and writes go through the memstore library. Search is the store's lexical search. A question looks at every scope. A keeper write lands in the configured scope, default `cap`, as kind `note`, origin `cap`.
+- **Working history.** `cap remember --project P --kind K <words>` writes one declared kind in `cap:P`, and `cap recall --project P <words>` reads it back. usage.md is that contract. `cap remember <words>` with no project or kind keeps the keeper meaning above.
 - **A pluggable phraser.** When a key is set, cap posts the question and the retrieved rows to an OpenAI-compatible chat endpoint. The default root is `https://api.x.ai/v1` and the default model is `grok-4.7`. Another endpoint is `CAP_API_BASE`, `CAP_API_KEY`, and `CAP_MODEL`.
 - **A retrieval answer.** No key, `--no-model`, an empty completion, or a failed call: print the rows. The call is not retried.
 
@@ -63,6 +64,7 @@ This document is the contract. It replaces the previous one. The program stores 
 - **AC10 · Fail closed.** An unreadable store, or a key with a base that is not an http URL, exits non-zero, writes nothing, and does not create the store file. Proven by `TestUnreadableStoreFailsClosed`, `TestCLIBadStore`, `TestCLIBadModelConfigFailsBeforeAWrite`.
 - **AC11 · The instruction is not the fact.** `note: the meeting is at noon` is stored as `the meeting is at noon`. Bare `note the time…` keeps the word `note`. `remember that` with nothing after it stores nothing. Proven by `TestRememberPrefixStripped`, `TestBareNoteIsNotStripped`, `TestEmptyRememberAsksWhat`.
 - **AC12 · Short lines and requests are lookups.** Three words or fewer ask. A request verb (`help me…`, `look up…`, `I wonder…`) asks. `cap ask` on a longer line also asks and writes nothing. Proven by `TestClassify`, `TestRequestShapedLinesAsk`, `TestCLIAskForcesALookup`.
+- **AC13 · Working history is its own verb.** Given `cap remember` with no `--project` and no `--kind`, one keeper note is written in the keeper's scope. Given `--project` and `--kind`, one declared working-history row is written in `cap:<project>`, and `cap recall --project` finds it by word. The rules and kinds are usage.md. Proven by `TestRememberWithoutFlagsStaysKeeper`, `TestRememberAndRecallThroughTheCLI`, and `TestRememberRefusesIncompleteWorkingRows`.
 
 ## KPIs & failure signal
 
@@ -89,7 +91,7 @@ This document is the contract. It replaces the previous one. The program stores 
 
 ## Data requirements
 
-The row shape is usage.md. What this spec adds: a turn's reply is text on stdout, or one JSON object with `--json` (`intent`, `answer`, and the memories used). Exit 0 answers, exit 1 cannot use the store or the endpoint configuration, exit 2 is usage.
+The row shape is usage.md. A keeper row is kind `note` in the keeper's scope. A working-history row is a declared kind in `cap:<project>`, with the seven kinds and the alias rule that usage.md defines. What this spec adds: a turn's reply is text on stdout, or one JSON object with `--json` (`intent`, `answer`, and the memories used). Exit 0 answers, exit 1 cannot use the store or the endpoint configuration, exit 2 is usage.
 
 A follow-up that has no content words borrows words from the memories the previous turn of this process stored or found. The borrowed list is capped at twelve words. The process keeps six turns. None of that is written.
 
@@ -124,6 +126,7 @@ Dedupe compares the folded text with the top 50 search hits. It is not a unique 
 | AC10 fail closed | `TestUnreadableStoreFailsClosed`, `TestCLIBadStore`, `TestCLIBadModelConfigFailsBeforeAWrite` |
 | AC11 the instruction is not the fact | `TestRememberPrefixStripped`, `TestBareNoteIsNotStripped`, `TestEmptyRememberAsksWhat` |
 | AC12 short lines and requests are lookups | `TestClassify`, `TestRequestShapedLinesAsk`, `TestCLIAskForcesALookup` |
+| AC13 working history is its own verb | `TestRememberWithoutFlagsStaysKeeper`, `TestRememberAndRecallThroughTheCLI`, `TestRememberRefusesIncompleteWorkingRows` |
 | format, vet, tests | `gofmt -l cmd internal` is empty; `go vet ./...`; `go test ./... -count=1` |
 
 Run from a `nix develop` shell, or any Go 1.27 with the vendored tree.
