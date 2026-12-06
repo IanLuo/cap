@@ -99,6 +99,12 @@ func TestRecallHidesMachineRecordsAndKeepsSupersededOnes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put act: %v", err)
 	}
+	if _, err := s.db.Put(&memstore.Memory{
+		Kind: "knowledge", Scope: Scope("cap"), Title: "dispatch",
+		Text: "cap.dispatch: fs dispatch --project {project} --task {task} reap", Origin: "native",
+	}); err != nil {
+		t.Fatalf("put knowledge: %v", err)
+	}
 	newer, err := s.Remember("cap", KindDecision, "second",
 		"cap reaps nothing now; the round is the only trigger. aliases: reap replacement")
 	if err != nil {
@@ -117,7 +123,7 @@ func TestRecallHidesMachineRecordsAndKeepsSupersededOnes(t *testing.T) {
 	}
 	var sawClosed bool
 	for _, r := range rows {
-		if r.Kind == "cap.act" {
+		if r.Kind == "cap.act" || r.Kind == "knowledge" {
 			t.Fatalf("recall returned a machine record: %+v", r)
 		}
 		if r.ID == old {
