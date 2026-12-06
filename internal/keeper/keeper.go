@@ -210,7 +210,10 @@ func relevant(hits []memory.Item, words []string) []memory.Item {
 // touched. A turn that names something keeps its own words. No words at all
 // searches for nothing.
 func (k *Keeper) queryFor(text string, prior []Exchange) string {
-	words := contentWords(text)
+	// Ask queries strip a leading request frame so "help me find…" does not
+	// demand covering "help"/"find". Request verbs stay searchable when they
+	// are the subject: "when is the show?" keeps "show".
+	words := askContentWords(text)
 	// Borrow only when this turn has no words of its own. "where is it?"
 	// would otherwise have nothing to look up. A turn that names something
 	// ("what about the backup") keeps its own words.

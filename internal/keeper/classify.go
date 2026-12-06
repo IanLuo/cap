@@ -148,7 +148,8 @@ func covers(text, word string) bool {
 
 // contentWords is the utterance with the question-shaped words taken out, so
 // a search for "where does the deploy key live" looks up "deploy key live".
-// The store ORs the remaining words and stems them.
+// Request verbs are not stopwords here: "when is the show?" must keep "show".
+// Ask queries strip a leading request frame first via askContentWords.
 func contentWords(text string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -163,6 +164,56 @@ func contentWords(text string) []string {
 		out = append(out, low)
 	}
 	return out
+}
+
+// askContentWords is contentWords after a leading request frame is removed.
+// "help me find the gate code" → "gate code". "when is the show?" keeps "show".
+func askContentWords(text string) []string {
+	return contentWords(stripRequestFrame(text))
+}
+
+// stripRequestFrame removes a leading please / request-verb / particle /
+// second-verb sequence, and the "I wonder…" forms. It does not touch a
+// request word that is the subject of a normal question.
+func stripRequestFrame(text string) string {
+	raw := tidy(text)
+	folded := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(folded, "i'm wondering "):
+		return tidy(raw[len("i'm wondering "):])
+	case strings.HasPrefix(folded, "im wondering "):
+		return tidy(raw[len("im wondering "):])
+	case strings.HasPrefix(folded, "i wonder "):
+		return tidy(raw[len("i wonder "):])
+	}
+	fields := strings.Fields(folded)
+	if len(fields) == 0 {
+		return raw
+	}
+	i := 0
+	if fields[i] == "please" {
+		i++
+	}
+	if i >= len(fields) || !requestVerbs[fields[i]] {
+		return raw
+	}
+	i++
+	if i < len(fields) && (fields[i] == "me" || fields[i] == "up" || fields[i] == "for") {
+		i++
+	}
+	if i < len(fields) && requestVerbs[fields[i]] {
+		i++
+	}
+	if i >= len(fields) {
+		return ""
+	}
+	// Rebuild from the original tidied words so casing of the remainder is
+	// irrelevant — contentWords folds anyway.
+	rest := strings.Fields(raw)
+	if i > len(rest) {
+		i = len(rest)
+	}
+	return strings.Join(rest[i:], " ")
 }
 
 // rememberPrefixes are matched longest first. Each is ASCII, so its byte
@@ -250,12 +301,6 @@ var stopwords = map[string]bool{
 	"from": true, "with": true, "about": true, "into": true, "over": true,
 	"and": true, "or": true, "but": true, "if": true, "then": true,
 	"please": true, "tell": true, "remind": true,
-	// Request verbs shape a question (they are asks), so they are not
-	// subjects to look up: "help me find the gate code" searches "gate code".
-	"help": true, "look": true, "find": true, "show": true, "search": true,
-	"explain": true, "describe": true, "list": true, "check": true,
-	"get": true, "give": true, "fetch": true, "lookup": true, "up": true,
-	"wonder": true, "wondering": true,
 	"can": true, "could": true, "should": true, "would": true, "will": true,
 	"have": true, "has": true, "had": true,
 	"not": true, "no": true, "there": true, "here": true,
