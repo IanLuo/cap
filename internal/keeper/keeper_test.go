@@ -89,6 +89,35 @@ func TestRequestShapedLinesAsk(t *testing.T) {
 	}
 }
 
+func TestRequestShapedQuestionsFindStoredFacts(t *testing.T) {
+	k, _ := newKeeper(t, "")
+	ctx := context.Background()
+	if _, err := k.Turn(ctx, "the gate code is 4412", keeper.IntentAuto, nil); err != nil {
+		t.Fatal(err)
+	}
+	cases := []string{
+		"help me find the gate code",
+		"look up the gate code",
+		"show me the gate code",
+		"find the gate code",
+		"search for the gate code",
+	}
+	for _, q := range cases {
+		t.Run(q, func(t *testing.T) {
+			got, err := k.Turn(ctx, q, keeper.IntentAuto, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Intent != keeper.IntentAsk {
+				t.Fatalf("intent = %s, want ask", got.Intent)
+			}
+			if !strings.Contains(got.Answer, "4412") {
+				t.Fatalf("answer = %q; the request verb hid the stored fact", got.Answer)
+			}
+		})
+	}
+}
+
 func TestBareNoteIsNotStripped(t *testing.T) {
 	k, _ := newKeeper(t, "")
 	got, err := k.Turn(context.Background(), "note the time of the meeting today", keeper.IntentAuto, nil)

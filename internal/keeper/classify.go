@@ -250,6 +250,11 @@ var stopwords = map[string]bool{
 	"from": true, "with": true, "about": true, "into": true, "over": true,
 	"and": true, "or": true, "but": true, "if": true, "then": true,
 	"please": true, "tell": true, "remind": true,
+	// Request verbs shape a question (they are asks), so they are not
+	// subjects to look up: "help me find the gate code" searches "gate code".
+	"help": true, "look": true, "find": true, "show": true, "search": true,
+	"explain": true, "describe": true, "list": true, "check": true,
+	"get": true, "give": true, "fetch": true, "lookup": true, "up": true,
 	"can": true, "could": true, "should": true, "would": true, "will": true,
 	"have": true, "has": true, "had": true,
 	"not": true, "no": true, "there": true, "here": true,
