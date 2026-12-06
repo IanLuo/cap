@@ -17,7 +17,7 @@ func TestPutStampsANoteFromCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.Kind != KindNote || got.Origin != Origin || got.Scope != "cap" {
+	if got.Kind != KindSpokenNote || got.Origin != Origin || got.Scope != "cap" {
 		t.Fatalf("row = kind %q origin %q scope %q", got.Kind, got.Origin, got.Scope)
 	}
 	if got.Text != "the deploy key lives in 1Password" || got.Title != "deploy key" {

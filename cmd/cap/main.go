@@ -28,6 +28,8 @@ func main() {
 const shortUsage = `usage: cap [<words>]
        cap ask <words>
        cap remember <words>
+       cap remember --project P --kind K <words>
+       cap recall --project P <words>
        cap recent
        cap help
 `
@@ -39,6 +41,10 @@ and a question is answered from what that file holds.
   cap <words>                 say one thing
   cap ask <words>             look something up
   cap remember <words>        store something
+  cap remember --project P --kind K <words>
+                              write one working-history row
+  cap recall --project P <words>
+                              read a project's working history back
   cap recent                  list what this scope holds
 
 A statement is stored. A question — a question mark, a leading question word,
@@ -47,10 +53,18 @@ or fewer are a lookup. hi, thanks, and help are neither, and nothing is written.
 
   --db PATH       store file (default $MEMSTORE_DB or ~/.memstore/memory.db)
   --scope NAME    where new memories are written (default cap, or $CAP_SCOPE)
-  --k N           how many memories an answer may use (default 5)
+  --project P     working history: whose rows remember writes and recall reads
+  --kind K        working history: one of the seven kinds in .agents/specs/usage.md
+  --title T       working history: the row's title; the first sentence is the default
+  --k N           how many memories an answer, or recall, may return (default 5)
   --json          print one JSON object per turn
   --model NAME    model that phrases answers (default $CAP_MODEL or grok-4.7)
   --no-model      answer from the store even when a key is set
+
+A working-history row ends with its aliases: 'aliases: a, b, c'. The store
+refuses a row with no alias, no project, empty text, or an undeclared kind,
+because that is the row recall cannot find. With no --project and no --kind,
+"cap remember" writes an ordinary keeper note.
 
 With $XAI_API_KEY or $CAP_API_KEY, answers are phrased by an OpenAI-compatible
 chat endpoint ($CAP_API_BASE, default https://api.x.ai/v1). With no key, cap
@@ -70,6 +84,9 @@ type options struct {
 	help     bool
 	verb     string
 	text     string
+	project  string
+	kind     string
+	title    string
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string) int {
@@ -89,6 +106,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, env []string)
 	if (o.verb == "recent" || o.verb == "chat") && strings.TrimSpace(o.text) != "" {
 		fmt.Fprintf(stderr, "cap: %s takes no text\n\n%s", o.verb, shortUsage)
 		return 2
+	}
+
+	// Working history is its own path. A project or kind makes a remember a
+	// declared row in cap:<project>; with neither, remember stays the keeper's
+	// ordinary note. Neither verb needs the model, so a bad endpoint config
+	// cannot stop them.
+	if o.verb == "remember" && (o.project != "" || o.kind != "" || o.title != "") {
+		return rememberCmd(o, stdout, stderr)
+	}
+	if o.verb == "recall" {
+		return recallCmd(o, stdout, stderr)
 	}
 
 	// Validate the model config before opening the store. A bad base URL must
@@ -373,6 +401,24 @@ func parse(args []string) (options, error) {
 				return o, fmt.Errorf("--model needs a name")
 			}
 			o.model = v
+		case a == "--project" || strings.HasPrefix(a, "--project="):
+			v, err := take("--project")
+			if err != nil {
+				return o, err
+			}
+			o.project = v
+		case a == "--kind" || strings.HasPrefix(a, "--kind="):
+			v, err := take("--kind")
+			if err != nil {
+				return o, err
+			}
+			o.kind = v
+		case a == "--title" || strings.HasPrefix(a, "--title="):
+			v, err := take("--title")
+			if err != nil {
+				return o, err
+			}
+			o.title = v
 		case a == "--k" || strings.HasPrefix(a, "--k="):
 			v, err := take("--k")
 			if err != nil {
@@ -396,7 +442,7 @@ func parse(args []string) (options, error) {
 		return o, nil
 	}
 	switch words[0] {
-	case "ask", "remember", "recent", "chat", "help":
+	case "ask", "remember", "recall", "recent", "chat", "help":
 		o.verb = words[0]
 		o.text = strings.Join(words[1:], " ")
 	default:
