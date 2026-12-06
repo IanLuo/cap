@@ -1,4 +1,4 @@
-<!-- specs:locked:PENDING 2026-12-06 type=spec -->
+<!-- specs:locked:04047de 2026-12-06 type=spec -->
 
 ## Link contract
 
